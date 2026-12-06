@@ -12,7 +12,7 @@ signals fire.
 | Page | What you get |
 |---|---|
 | **Scanner** | Scan *All NSE equities*, an uploaded watchlist, or typed symbols on one or more timeframes (1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 1D, 1W, 1M). Filter by trend (Up / Down / Range), position state (In Entry / In Exit / Flat), EMA 10 vs 20, distance from the SMA, **fresh signals** (Entry / Exit / Close / LB / LS within N bars), **multi-timeframe alignment**, price, day change % and volume. Results are shown as a table or an **MTF matrix**, can be exported to CSV or saved as a watchlist, and matches **update live**. Auto-rescan every N minutes. **Pick stocks into your own watchlists** like songs into a playlist: tick rows (Shift-click for a range, or the header box for all), press **＋ Add to watchlist**, and tick one or more lists or create a new one. Each row also has its own **＋** button, and so does the chart page. |
-| **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve and trade list. Prices tick live. A **watchlist panel** beside the chart (right or left, or hidden) lists any imported watchlist or the last scan's matches with live LTP, change % and the strategy's trend and last signal on the chart's timeframe. Click a stock or press ↑ / ↓ to flip through the list. |
+| **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve and trade list. Prices tick live. A **watchlist panel** beside the chart (right or left, or hidden) lists any imported watchlist or the last scan's matches with live LTP, change % and the strategy's trend and last signal on the chart's timeframe. Click a stock or press ↑ / ↓ to flip through the list. **Drawing tools** on the left of the chart (see below). |
 | **Watchlists** | Upload a CSV/TXT, paste symbols, or import NIFTY 50/100/200/500 and other indices. Your **TradingView watchlist export** (`NSE:RELIANCE,NSE:TCS,…`) works as-is. Switch any list to **Live** to stream it. **Chart** opens the list in the chart's side panel; a newly imported list is selected there automatically. |
 | **Alerts** | Alerts for **confirmed** signals, sent the moment a candle of an alert timeframe closes: an in-app toast, an optional **browser notification + sound**, and optional **Telegram**. All are off by default except the in-app toast and sound. |
 | **Settings** | Upstox token, strategy inputs, live feed, alerts, rate limits, colour-blind-safe chart palette, cache. |
@@ -91,6 +91,22 @@ How timeframes are built: **1m, 3m, 5m, 10m and 15m** come from 1-minute candles
 (10 years). Intraday bars are anchored at 09:15 IST, like TradingView's NSE session; for example, 4h
 bars are 09:15–13:15 and 13:15–15:30.
 
+## Drawing tools
+
+The toolbar on the left of the chart has TradingView-style tools:
+
+| Tool | How to draw |
+|---|---|
+| Trend line (Alt+T), Ray, Rectangle (Alt+Shift+R), Price range, Fib retracement (Alt+F) | Click the start point, then the end point (or click-drag-release). |
+| Horizontal line (Alt+H), Horizontal ray (Alt+J) | One click. Its price is labelled on the price axis. |
+| Long position, Short position | One click at the entry. Drag the target, stop and right-edge handles. The label shows R:R and whether the target or stop was hit later on the chart (or the open P&L). |
+
+* Click a drawing to select it: drag it to move it, drag a handle to reshape it, and use the bar at the top to change
+  its colour or line width or to delete it. **Delete** removes it, **Ctrl+Z** undoes, **Esc** cancels.
+* **Magnet** (on by default) snaps points to the bar's open/high/low/close. Hold **Shift** to place a point freely.
+* Drawings are saved per stock in `data/drawings.json` and show on every timeframe. The eye button hides them,
+  and the bin removes all drawings for that stock.
+
 ## Alerts
 
 *Settings → Alerts* (or the Alerts page):
@@ -117,7 +133,7 @@ backend/
   demo.py              synthetic demo data / simulated market clock
   proto/               Upstox MarketDataFeedV3 protobuf definitions (from the official SDK)
 static/                browser UI (vanilla JS + TradingView Lightweight Charts)
-data/                  created at runtime: settings, cache, watchlists, alert log
+data/                  created at runtime: settings, cache, watchlists, chart drawings, alert log
 tests/                 strategy tests
 ```
 

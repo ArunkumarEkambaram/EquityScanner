@@ -292,3 +292,27 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .atl-newbtn:hover { background: var(--surface-2); }
 .atl-form { display: flex; gap: 6px; padding: 2px; }
 .atl-form input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+
+/* ---------- chart drawing tools */
+.draw-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 40px; display: flex; flex-direction: column; align-items: center;
+  gap: 2px; padding: 6px 0; border-right: 1px solid var(--border); background: var(--surface); z-index: 6; overflow-y: auto; scrollbar-width: none; }
+.chart-box #chart { left: 41px; }
+.chart-box .legend { left: 51px; }
+.dt { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent;
+  color: var(--text); cursor: pointer; padding: 0; }
+.dt:hover { background: var(--surface-2); }
+.dt.on { color: var(--accent); background: var(--accent-soft); }
+.dt-sep { width: 22px; height: 1px; background: var(--border); margin: 4px 0; flex: none; }
+.chart-box.drawing #chart, .chart-box.drawing #chart * { cursor: crosshair !important; }
+.chart-box.over-drawing #chart, .chart-box.over-drawing #chart * { cursor: move !important; }
+.chart-box.over-handle #chart, .chart-box.over-handle #chart *, .chart-box.dragging #chart * { cursor: grabbing !important; }
+.draw-sel { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 6px;
+  padding: 5px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.14); }
+.draw-sel .sw-c { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--border); cursor: pointer; padding: 0; }
+.draw-sel .sw-c.on { box-shadow: 0 0 0 2px var(--text); }
+.draw-sel .sw-w { width: 26px; height: 22px; display: grid; place-items: center; border: 1px solid transparent; border-radius: 5px; background: transparent; cursor: pointer; padding: 0; }
+.draw-sel .sw-w span { display: block; width: 16px; background: var(--text); border-radius: 1px; }
+.draw-sel .sw-w.on { border-color: var(--accent); }
+.draw-sel .sw-del { width: 26px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--text); cursor: pointer; padding: 0; }
+.draw-sel .sw-del:hover { background: var(--down-soft); color: var(--down); }
+.draw-sel .sw-del svg { width: 18px; height: 18px; }

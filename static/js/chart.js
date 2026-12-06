@@ -4,6 +4,7 @@ import { api, $, $$, esc, fmtNum, fmtPct, fmtTime, fmtVol, pctClass, trendPill, 
 import { bus, go, wsSend } from "./app.js";
 import { BandSeries } from "./bands.js";
 import { openAddToList } from "./addtolist.js";
+import { createDrawings } from "./drawings.js";
 import { mountPanel, unmountPanel, stopPanelStream, panelPrefs } from "./watchpanel.js";
 
 const LW = window.LightweightCharts;
@@ -66,6 +67,7 @@ export function unmount() {
   if (!ctx) return;
   ctx.alive = false;
   ctx.cleanup.forEach((f) => f());
+  ctx.draw && ctx.draw.destroy();
   ctx.chart && ctx.chart.remove();
   ctx.eq && ctx.eq.remove();
   ctx = null;
@@ -99,7 +101,7 @@ export async function render(view, symbol, params) {
       <div class="popover hidden" id="c-params" style="right:0;top:34px"></div>
     </div>
   </div>
-  <div class="card" style="margin-top:14px"><div class="chart-box"><div id="chart"></div><div class="legend" id="legend"></div></div></div>
+  <div class="card" style="margin-top:14px"><div class="chart-box"><div class="draw-bar" id="draw-bar"></div><div id="chart"></div><div class="legend" id="legend"></div><div class="draw-sel hidden" id="draw-sel"></div></div></div>
   <div class="grid2">
     <div class="card"><div class="hd"><h3>Multi-timeframe summary</h3><span class="muted small">trend · state · last signal on every timeframe</span></div>
       <div class="tbl-wrap" id="mtf"><div class="empty">Loading…</div></div></div>
@@ -255,6 +257,9 @@ function createChart() {
   ctx.s.f2 = line(2);
   ctx.s.sma = line(3);
   chart.subscribeCrosshairMove((p) => legend(p && p.time !== undefined ? ctx.idx.get(p.time) : null));
+  const c = ctx;
+  ctx.draw = createDrawings({ chart, series: ctx.s.candle, box: $(".chart-box"), el, bar: $("#draw-bar"), selBar: $("#draw-sel"),
+    symbol: ctx.symbol, getData: () => c.data });
 }
 
 async function load(keepRange) {

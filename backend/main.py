@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import strategy as S
 from . import timeframes as T
 from .alerts import Alerts
-from .config import STATIC_DIR, settings
+from .config import DATA_DIR, STATIC_DIR, settings
 from .demo import DemoProvider, demo_clock_offset
 from .instruments import INDEX_PRESETS, fetch_index, instruments, parse_symbols, watchlists
 from .live import Hub, LiveManager
@@ -355,6 +355,48 @@ def _list_out(l, detail=False):
         d["symbols"] = [{"key": k, "symbol": (instruments.get(k) or {}).get("symbol", k),
                          "name": (instruments.get(k) or {}).get("name", "")} for k in l["keys"]]
     return d
+
+
+# --------------------------------------------------------------------------- chart drawings
+DRAW_FILE = os.path.join(DATA_DIR, "drawings.json")
+_DRAW_TYPES = {"trend", "ray", "hline", "hray", "rect", "range", "long", "short", "fib"}
+
+
+def _drawings_load() -> dict:
+    try:
+        with open(DRAW_FILE, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+@app.get("/api/drawings")
+async def get_drawings(symbol: str):
+    sym = symbol.strip().upper()
+    return {"symbol": sym, "drawings": _drawings_load().get(sym, [])}
+
+
+@app.put("/api/drawings")
+async def put_drawings(body: dict):
+    sym = (body.get("symbol") or "").strip().upper()
+    items = body.get("drawings")
+    if not sym or not isinstance(items, list) or len(items) > 1000:
+        raise HTTPException(400, "Bad drawings payload")
+    clean = []
+    for d in items:
+        if not isinstance(d, dict) or d.get("type") not in _DRAW_TYPES or not isinstance(d.get("pts"), list):
+            continue
+        clean.append(d)
+    data = _drawings_load()
+    if clean:
+        data[sym] = clean
+    else:
+        data.pop(sym, None)
+    tmp = DRAW_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    os.replace(tmp, DRAW_FILE)
+    return {"ok": True, "count": len(clean)}
 
 
 @app.get("/api/lists")
