@@ -1,5 +1,5 @@
 // Watchlists: upload CSV/TXT (incl. TradingView export), paste symbols, NIFTY index presets, live streaming toggle.
-import { api, $, $$, esc, toast, toastErr } from "./util.js";
+import { api, $, $$, esc, toast, toastErr, store } from "./util.js";
 import { go } from "./app.js";
 
 let alive = false;
@@ -41,6 +41,7 @@ export async function render(view, arg) {
     btn.disabled = true; btn.textContent = "Importing…";
     try {
       const r = await api("/api/lists/import-index", { method: "POST", body: { index: $("#l-index").value } });
+      store("wl-src", r.list.id);
       toast(`<b>Imported ${esc(r.list.name)}</b>${r.matched} symbols${r.missing.length ? `, ${r.missing.length} not matched` : ""}`, "ok");
       drawLists();
     } catch (e) { toastErr(e); }
@@ -67,6 +68,7 @@ async function create() {
     msg.innerHTML = `<span class="up-t">Created <b>${esc(r.list.name)}</b> with ${r.matched} symbols.</span>` +
       (r.missing.length ? ` <span class="down-t">Not found on NSE: ${esc(r.missing.slice(0, 30).join(", "))}${r.missing.length > 30 ? "…" : ""}</span>` : "");
     $("#l-text").value = ""; $("#l-file").value = ""; $("#l-name").value = "";
+    store("wl-src", r.list.id);   // the chart's watchlist panel shows the newest import
     drawLists();
   } catch (e) { msg.innerHTML = `<span class="down-t">${esc(e.message)}</span>`; }
 }
@@ -80,6 +82,7 @@ async function drawLists() {
       <div class="nm">${esc(l.name)} <span class="muted small">· ${l.count} stocks</span></div>
       <label class="small muted" title="Stream this list live (ticks, live rows, alerts)">Live
         <span class="switch"><input type="checkbox" data-act="live" ${l.live ? "checked" : ""}><span></span></span></label>
+      <button class="btn sm primary" data-act="chart" title="Open the chart with this list in the side panel">Chart</button>
       <button class="btn sm" data-act="scan">Scan</button>
       <button class="btn sm" data-act="view">View / edit</button>
       <button class="btn sm danger" data-act="del">Delete</button>
@@ -94,6 +97,14 @@ async function drawLists() {
       f.universe = id;
       localStorage.setItem("es-scan-filters", JSON.stringify(f));
       go("#/scanner?run=1");
+    } else if (act === "chart") {
+      try {
+        const l = await api(`/api/lists/${id}`);
+        store("wl-src", id);
+        store("wl-panel", { ...(store("wl-panel") || {}), open: true });
+        const first = l.symbols[0];
+        go(first ? `#/chart/${encodeURIComponent(first.symbol)}` : "#/chart");
+      } catch (err) { toastErr(err); }
     } else if (act === "view") showDetail(id);
     else if (act === "del" && confirm("Delete this watchlist?")) { await api(`/api/lists/${id}`, { method: "DELETE" }); drawLists(); $("#l-detail").classList.add("hidden"); }
   };

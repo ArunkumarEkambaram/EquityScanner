@@ -458,6 +458,28 @@ async def start_scan(filters: dict):
     return job.snapshot(include_results=False)
 
 
+@app.post("/api/board")
+async def start_board(body: dict):
+    """Watchlist panel on the chart page: quotes + strategy state for every stock in a list
+    (or the last scan's matches) on one timeframe. Poll it with GET /api/scan/{id}."""
+    src = body.get("source") or ""
+    if src == "__scan":
+        j = st.scans.current
+        keys = list(j.results.keys()) if j else []
+    else:
+        l = watchlists.get(src)
+        if not l:
+            raise HTTPException(404, "Watchlist not found")
+        keys = list(l["keys"])
+    tf = get_tf(body.get("tf") or "15m").code
+    live_ok = bool(st.live.feed and st.live.feed.connected)
+    job = st.scans.start_board(keys[:2000], tf, body.get("params"), max_age=60 if live_ok else 300)
+    out = job.snapshot(include_results=False)
+    out["symbols"] = [{"key": k, "symbol": (instruments.get(k) or {}).get("symbol", k),
+                       "name": (instruments.get(k) or {}).get("name", "")} for k in keys[:2000]]
+    return out
+
+
 @app.get("/api/scan/current")
 async def current_scan():
     j = st.scans.current
@@ -550,6 +572,18 @@ async def ws_endpoint(ws: WebSocket):
                     if it:
                         keys.add(it["key"])
                 c["watch"] = keys
+            elif msg.get("action") == "panel":
+                keys = []
+                for s in msg.get("symbols") or []:
+                    it = instruments.get(s)
+                    if it:
+                        keys.append(it["key"])
+                c["panel"] = set(keys[:2000])
+                try:
+                    c["panel_tf"] = get_tf(msg.get("tf") or "15m").code
+                except ValueError:
+                    c["panel_tf"] = None
+                c["board"] = msg.get("board")
             elif msg.get("action") == "scan":
                 c["job"] = msg.get("job")
     except WebSocketDisconnect:

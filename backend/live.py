@@ -36,10 +36,19 @@ class Hub:
         self.clients: dict = {}
 
     def add(self, ws):
-        self.clients[ws] = {"watch": set(), "job": None}
+        self.clients[ws] = {"watch": set(), "panel": set(), "panel_tf": None, "job": None, "board": None}
 
     def remove(self, ws):
         self.clients.pop(ws, None)
+
+    def panel_keys(self) -> list:
+        out = []
+        for c in self.clients.values():
+            out.extend(c["panel"])
+        return out
+
+    def panel_tfs(self) -> set:
+        return {c["panel_tf"] for c in self.clients.values() if c.get("panel_tf") and c["panel"]}
 
     def watched(self) -> set:
         out = set()
@@ -313,6 +322,7 @@ class LiveManager:
             l = watchlists.get(lid)
             if l:
                 out.extend(l["keys"])
+        out.extend(self.hub.panel_keys())   # chart watchlist panel
         if cfg.get("include_scan_hits", True):
             out.extend(self.scans.live_targets())
         out = [k for k in dict.fromkeys(out) if k]
@@ -401,6 +411,7 @@ class LiveManager:
                 job = self.scans.current
                 if job:
                     bases |= {get_tf(t).base for t in job.f["timeframes"]}
+                bases |= {get_tf(t).base for t in self.hub.panel_tfs()}
                 if key in self._priority_keys() or not bases:
                     bases |= {get_tf(t).base for t in (settings.get("alerts", "timeframes") or [])}
                 for b in bases:
@@ -448,7 +459,7 @@ class LiveManager:
         if self.tick_buf:
             buf, self.tick_buf = self.tick_buf, {}
             for ws, c in list(self.hub.clients.items()):
-                sub = {k: v for k, v in buf.items() if k in c["watch"]}
+                sub = {k: v for k, v in buf.items() if k in c["watch"] or k in c["panel"]}
                 if sub:
                     await self.hub.send(ws, {"type": "ticks", "data": sub})
 
@@ -474,11 +485,15 @@ class LiveManager:
             await self.hub.broadcast({"type": "status", "status": self.status()})
 
     async def _push_rows(self):
-        from .scanner import compute_row_cached, passes
-        job = self.scans.current
         dirty, self.dirty = self.dirty, set()
-        if not job or not job.results:
+        if not dirty:
             return
+        for job in (self.scans.current, self.scans.board):
+            if job and job.results:
+                await self._push_job_rows(job, dirty)
+
+    async def _push_job_rows(self, job, dirty: set):
+        from .scanner import compute_row_cached, passes
         keys = [k for k in dirty if k in job.results and k in self.ready][:150]
         if not keys:
             return
@@ -492,7 +507,7 @@ class LiveManager:
                 try:
                     row = compute_row_cached(self.md, k, f["timeframes"], params, max_bars)
                     if row:
-                        row["match"] = passes(row, f)
+                        row["match"] = True if job.keep_all else passes(row, f)
                         out.append(row)
                 except Exception:
                     pass
@@ -503,7 +518,7 @@ class LiveManager:
             job.results[r["key"]] = r
         if rows:
             for ws, c in list(self.hub.clients.items()):
-                if c.get("job") == job.id:
+                if c.get("job") == job.id or c.get("board") == job.id:
                     await self.hub.send(ws, {"type": "rows", "job": job.id, "rows": rows})
 
     async def _check_alerts(self):

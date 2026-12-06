@@ -74,7 +74,8 @@ def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int) -
             row["avg_vol20"] = row["tfs"][code]["avg_vol20"]
     q = md.quote_info(key)
     if q:
-        row.update({"ltp": q["ltp"], "chg_pct": q["chg_pct"], "vol": q["vol"], "vol_prev": q["vol_prev"]})
+        row.update({"ltp": q["ltp"], "chg_pct": q["chg_pct"], "vol": q["vol"], "vol_prev": q["vol_prev"],
+                    "prev_close": q["prev_close"]})
     else:
         first = next((s for s in row["tfs"].values() if not s.get("empty")), None)
         row.update({"ltp": first["close"] if first else None, "chg_pct": None, "vol": None, "vol_prev": None})
@@ -190,8 +191,15 @@ def passes(row: dict, f: dict) -> bool:
 
 
 class ScanJob:
-    def __init__(self, filters: dict):
+    def __init__(self, filters: dict, keys: list[str] | None = None, keep_all: bool = False,
+                 max_age: float | None = None, kind: str = "scan"):
+        """keys: explicit universe (overrides filters['universe']); keep_all: return every row
+        (used by the chart's watchlist panel); max_age: intraday refresh age override."""
         self.id = uuid.uuid4().hex[:10]
+        self.explicit_keys = keys
+        self.keep_all = keep_all
+        self.max_age = max_age
+        self.kind = kind
         self.f = normalize(filters)
         self.params = S.Params.from_dict({**(settings.get("strategy") or {}), **(self.f.get("params") or {})})
         self.status = "queued"
@@ -209,6 +217,8 @@ class ScanJob:
         self.task: asyncio.Task | None = None
 
     def keys_for_universe(self) -> list[str]:
+        if self.explicit_keys is not None:
+            return list(dict.fromkeys(self.explicit_keys))
         u = self.f["universe"]
         if u == "all":
             return instruments.universe()
@@ -238,13 +248,13 @@ class ScanJob:
                 except Exception as e:
                     self.errors += 1
                     self.last_error = str(e)
-            todo = [k for k in keys if prefilter(quotes.get(k), f)]
+            todo = keys if self.keep_all else [k for k in keys if prefilter(quotes.get(k), f)]
             self.prefiltered_out = len(keys) - len(todo)
             self.done = self.prefiltered_out
             # 2) strategy per stock
             self.phase = "scanning"
             sem = asyncio.Semaphore(max(1, int(settings.get("concurrency") or 8)))
-            max_age = float(settings.get("scanner", "intraday_max_age") or 60)
+            max_age = self.max_age or float(settings.get("scanner", "intraday_max_age") or 60)
             max_bars = int(settings.get("scanner", "max_bars") or 600)
             need_avg20 = f["vol_min"] is not None and f["vol_basis"] == "avg20"
 
@@ -254,7 +264,7 @@ class ScanJob:
                         return
                     try:
                         row = await compute_row(md, k, f["timeframes"], self.params, max_age, max_bars, need_avg20)
-                        if passes(row, f):
+                        if self.keep_all or passes(row, f):
                             self.results[k] = row
                             self.version += 1
                     except TokenError:
@@ -325,16 +335,32 @@ class ScanManager:
         self.jobs: dict[str, ScanJob] = {}
         self.current: ScanJob | None = None
 
+        self.board: ScanJob | None = None
+
     def start(self, filters: dict) -> ScanJob:
         if self.current and self.current.status == "running":
             self.current.cancelled = True
         job = ScanJob(filters)
-        self.jobs[job.id] = job
         self.current = job
+        return self._launch(job)
+
+    def start_board(self, keys: list[str], tf: str, params: dict | None, max_age: float) -> ScanJob:
+        """Background job for the chart's watchlist panel: every stock, one timeframe, no filters.
+        It never replaces the Scanner page's current scan."""
+        if self.board and self.board.status in ("running", "queued"):
+            self.board.cancelled = True
+        job = ScanJob({"timeframes": [tf], "params": params}, keys=keys, keep_all=True, max_age=max_age, kind="board")
+        self.board = job
+        return self._launch(job)
+
+    def _launch(self, job: ScanJob) -> ScanJob:
+        self.jobs[job.id] = job
         job.task = asyncio.create_task(job.run(self.md))
-        # keep only the last 10 jobs
-        for jid in list(self.jobs)[:-10]:
-            self.jobs.pop(jid, None)
+        # keep only the last 12 jobs (never drop the active scan or board)
+        keep = {j.id for j in (self.current, self.board) if j}
+        for jid in list(self.jobs)[:-12]:
+            if jid not in keep:
+                self.jobs.pop(jid, None)
         return job
 
     def get(self, jid: str) -> ScanJob | None:

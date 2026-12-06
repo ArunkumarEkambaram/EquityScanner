@@ -41,10 +41,11 @@ window.addEventListener("hashchange", route);
 // ------------------------------------------------------------------ websocket
 let ws = null;
 let wsBackoff = 1000;
-const wsState = { watch: [], job: null };
+const wsState = { watch: [], job: null, panel: null };
 export function wsSend(msg) {
   if (msg.action === "watch") wsState.watch = msg.symbols;
   if (msg.action === "scan") wsState.job = msg.job;
+  if (msg.action === "panel") wsState.panel = msg;
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
 }
 function connectWs() {
@@ -53,6 +54,7 @@ function connectWs() {
     wsBackoff = 1000;
     ws.send(JSON.stringify({ action: "watch", symbols: wsState.watch }));
     if (wsState.job) ws.send(JSON.stringify({ action: "scan", job: wsState.job }));
+    if (wsState.panel) ws.send(JSON.stringify(wsState.panel));
   };
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);

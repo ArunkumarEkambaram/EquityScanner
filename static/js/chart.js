@@ -3,6 +3,7 @@ import { api, $, $$, esc, fmtNum, fmtPct, fmtTime, fmtVol, pctClass, trendPill, 
   toast, toastErr, store, chartPalette, hexA, cssVar, isIntraday } from "./util.js";
 import { bus, go, wsSend } from "./app.js";
 import { BandSeries } from "./bands.js";
+import { mountPanel, unmountPanel, stopPanelStream, panelPrefs } from "./watchpanel.js";
 
 const LW = window.LightweightCharts;
 const TFS = ["1m", "3m", "5m", "10m", "15m", "30m", "1h", "2h", "4h", "1D", "1W", "1M"];
@@ -15,7 +16,52 @@ function opts() {
 }
 function chartParams() { return store("chart-params") || null; }
 
+// ------------------------------------------------------------------ layout with the watchlist panel
+let panelMounted = false;
+function withPanel(inner) {
+  const pr = panelPrefs();
+  return `<div class="chart-layout side-${pr.side}${pr.open ? "" : " wl-off"}" id="c-layout">
+    <div class="chart-main">${inner}</div>
+    <aside class="wl-panel card" id="wl-panel"></aside>
+  </div>`;
+}
+function setupPanel(symbol, tf) {
+  const el = $("#wl-panel");
+  const apply = () => {
+    const pr = panelPrefs();
+    const lay = $("#c-layout");
+    if (!lay) return;
+    lay.className = `chart-layout side-${pr.side}${pr.open ? "" : " wl-off"}`;
+    const ob = $("#wl-open");
+    if (ob) ob.classList.toggle("hidden", pr.open);
+    if (pr.open && !panelMounted) start();
+    if (!pr.open && panelMounted) { unmountPanel(); stopPanelStream(); panelMounted = false; }
+    if (pr.open) $("#wl-side", el) && ($("#wl-side", el).title = `Move panel to the ${pr.side === "right" ? "left" : "right"}`);
+  };
+  const start = () => {
+    panelMounted = true;
+    mountPanel(el, { symbol, tf, params: chartParams(), onToggle: apply });
+  };
+  const ob = $("#wl-open");
+  if (ob) ob.onclick = () => { const p = panelPrefs(); p.open = true; store("wl-panel", p); apply(); };
+  panelMounted = false;
+  apply();
+}
+function refreshPanel() {
+  if (!panelMounted || !ctx) return;
+  unmountPanel();
+  panelMounted = false;
+  setupPanel(ctx.symbol, ctx.tf);
+}
+function leavePanel() {
+  unmountPanel();
+  panelMounted = false;
+  // chart → chart navigation remounts the panel right away; only stop streaming if it didn't
+  setTimeout(() => { if (!panelMounted) stopPanelStream(); }, 0);
+}
+
 export function unmount() {
+  leavePanel();
   if (!ctx) return;
   ctx.alive = false;
   ctx.cleanup.forEach((f) => f());
@@ -26,8 +72,8 @@ export function unmount() {
 }
 
 export async function render(view, symbol, params) {
-  if (!symbol) return landing(view);
   const tf = TFS.includes(params.tf) ? params.tf : (localStorage.getItem("es-last-tf") || "15m");
+  if (!symbol) return landing(view, tf);
   localStorage.setItem("es-last-tf", tf);
   const recent = (store("recent") || []).filter((s) => s !== symbol.toUpperCase());
   store("recent", [symbol.toUpperCase(), ...recent].slice(0, 12));
@@ -35,8 +81,9 @@ export async function render(view, symbol, params) {
   ctx = { symbol, tf, alive: true, cleanup: [], data: null, idx: new Map(), btMode: store("bt-mode") || "long",
           btFill: store("bt-fill") || "close", histFilter: new Set(SIG_TYPES) };
   const o = opts();
-  view.innerHTML = `
+  view.innerHTML = withPanel(`
   <div class="card chart-head">
+    <button class="icon-btn hidden" id="wl-open" title="Show watchlist">☰ Watchlist</button>
     <div><h2 id="c-sym">${esc(symbol.toUpperCase())}</h2><div class="muted small" id="c-name">&nbsp;</div></div>
     <div><div class="px mono" id="c-px">–</div><div class="small" id="c-chg">&nbsp;</div></div>
     <div id="c-state" class="small"></div>
@@ -66,7 +113,8 @@ export async function render(view, symbol, params) {
         <label class="small muted">Fee %/side <input type="number" id="bt-fee" step="0.01" min="0" style="width:70px"></label>
       </div></div>
     <div class="bd" id="bt"><div class="empty">Loading…</div></div>
-  </div>`;
+  </div>`);
+  setupPanel(symbol, tf);
 
   // TF buttons
   $("#c-tfs").onclick = (e) => {
@@ -110,14 +158,17 @@ export async function render(view, symbol, params) {
 }
 
 // ------------------------------------------------------------------ landing
-function landing(view) {
+function landing(view, tf) {
   const recent = store("recent") || [];
-  view.innerHTML = `<div class="card empty" style="max-width:640px;margin:40px auto;text-align:left">
+  view.innerHTML = withPanel(`<div style="margin-bottom:10px"><button class="icon-btn hidden" id="wl-open" title="Show watchlist">☰ Watchlist</button></div>
+  <div class="card empty" style="max-width:640px;margin:40px auto;text-align:left">
     <h2 style="margin-bottom:8px">Open a chart</h2>
-    <p class="muted">Search any NSE stock in the box at the top (press <b>/</b>), or click a row in the scanner.</p>
+    <p class="muted">Search any NSE stock in the box at the top (press <b>/</b>), pick one from the watchlist panel, or click a row in the scanner.</p>
     ${recent.length ? `<h4 style="margin:18px 0 8px">Recently viewed</h4><div class="chips">${recent.map((s) =>
       `<a class="chip" href="#/chart/${encodeURIComponent(s)}">${esc(s)}</a>`).join("")}</div>` : ""}
-  </div>`;
+    <p class="muted small" style="margin-top:18px">Your imported watchlists are in the panel beside the chart. Click a stock, or use ↑ / ↓ to step through the list.</p>
+  </div>`);
+  setupPanel(null, tf);
 }
 
 // ------------------------------------------------------------------ params popover
@@ -149,12 +200,12 @@ function setupParams() {
       };
       store("chart-params", np);
       pop.classList.add("hidden");
-      load(false); loadMtf(); loadBacktest();
+      load(false); loadMtf(); loadBacktest(); refreshPanel();
     };
     $("#p-reset").onclick = () => {
       localStorage.removeItem("es-chart-params");
       pop.classList.add("hidden");
-      load(false); loadMtf(); loadBacktest();
+      load(false); loadMtf(); loadBacktest(); refreshPanel();
     };
   };
   $("#c-params-btn").onclick = () => { fill(); pop.classList.toggle("hidden"); };
