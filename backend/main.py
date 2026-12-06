@@ -358,8 +358,14 @@ def _list_out(l, detail=False):
 
 
 @app.get("/api/lists")
-async def lists():
-    return [_list_out(l) for l in watchlists.lists]
+async def lists(keys: int = 0):
+    out = []
+    for l in watchlists.lists:
+        d = _list_out(l)
+        if keys:
+            d["keys"] = list(l["keys"])
+        out.append(d)
+    return out
 
 
 @app.get("/api/lists/{lid}")
@@ -404,15 +410,22 @@ async def update_list(lid: str, body: dict):
         raise HTTPException(404, "List not found")
     keys = None
     missing = []
+    before = set(l["keys"])
     if "text" in body:
         keys, missing = parse_symbols(body.get("text") or "")
     if body.get("add"):
-        add, missing = parse_symbols(body["add"]) if isinstance(body["add"], str) else (body["add"], [])
+        if isinstance(body["add"], str):
+            add, missing = parse_symbols(body["add"])
+        else:
+            add = [k for k in body["add"] if instruments.get(k)]
+            add = [instruments.get(k)["key"] for k in add]
         keys = (keys if keys is not None else l["keys"]) + add
     if body.get("remove"):
         rm = set(body["remove"])
         keys = [k for k in (keys if keys is not None else l["keys"]) if k not in rm]
     l = watchlists.update(lid, body.get("name"), keys)
+    after = set(l["keys"])
+    changes = {"added": len(after - before), "removed": len(before - after)}
     if "live" in body:
         sl = list(settings.get("live", "stream_lists") or [])
         if body["live"] and lid not in sl:
@@ -420,7 +433,7 @@ async def update_list(lid: str, body: dict):
         if not body["live"]:
             sl = [x for x in sl if x != lid]
         settings.update({"live": {"stream_lists": sl}})
-    return {"list": _list_out(l, True), "missing": missing}
+    return {"list": _list_out(l, True), "missing": missing, **changes}
 
 
 @app.delete("/api/lists/{lid}")

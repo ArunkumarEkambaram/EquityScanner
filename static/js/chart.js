@@ -3,6 +3,7 @@ import { api, $, $$, esc, fmtNum, fmtPct, fmtTime, fmtVol, pctClass, trendPill, 
   toast, toastErr, store, chartPalette, hexA, cssVar, isIntraday } from "./util.js";
 import { bus, go, wsSend } from "./app.js";
 import { BandSeries } from "./bands.js";
+import { openAddToList } from "./addtolist.js";
 import { mountPanel, unmountPanel, stopPanelStream, panelPrefs } from "./watchpanel.js";
 
 const LW = window.LightweightCharts;
@@ -93,6 +94,7 @@ export async function render(view, symbol, params) {
         ${[["barColor", "Bar colours"], ["emaFill", "EMA fill"], ["channel", "Channel"], ["signals", "Signals"], ["volume", "Volume"]]
           .map(([k, l]) => `<span class="chip ${o[k] ? "on" : ""}" data-k="${k}">${l}</span>`).join("")}
       </div>
+      <button class="btn sm" id="c-add" title="Add ${esc(symbol.toUpperCase())} to a watchlist">＋ Watchlist</button>
       <button class="btn sm" id="c-params-btn" title="Strategy inputs">⚙ Inputs</button>
       <div class="popover hidden" id="c-params" style="right:0;top:34px"></div>
     </div>
@@ -132,6 +134,10 @@ export async function render(view, symbol, params) {
     draw(false);
   };
   setupParams();
+  $("#c-add").onclick = (e) => {
+    if (!ctx.data || !ctx.data.key) return;
+    openAddToList(e.currentTarget, [{ key: ctx.data.key, symbol: ctx.symbol.toUpperCase() }]);
+  };
   $("#h-filter").onclick = (e) => {
     const c = e.target.closest(".chip");
     if (!c) return;

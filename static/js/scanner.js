@@ -1,6 +1,7 @@
 // Scanner page: filters, scan jobs with progress, table + MTF matrix, live row updates, auto-rescan.
 import { api, $, $$, esc, fmtNum, fmtPct, fmtVol, pctClass, trendPill, sigLabel, STATE, TREND, toast, toastErr, store } from "./util.js";
 import { bus, go, wsSend, state } from "./app.js";
+import { openAddToList } from "./addtolist.js";
 
 const TFS = ["1m", "3m", "5m", "10m", "15m", "30m", "1h", "2h", "4h", "1D", "1W", "1M"];
 const SIG = ["Entry", "Exit", "Close", "LB", "LS"];
@@ -23,7 +24,8 @@ function loadFilters() { return { ...DEFAULTS, ...(store("scan-filters") || {}) 
 
 export async function render(view, arg, params) {
   S = { alive: true, cleanup: [], job: null, results: new Map(), sort: store("scan-sort") || { k: "sig", dir: 1 },
-        mode: store("scan-view") || "table", limit: 300, flash: new Set(), polling: false };
+        mode: store("scan-view") || "table", limit: 300, flash: new Set(), polling: false,
+        sel: new Set(), lastSel: null, shownKeys: [] };
   const f = loadFilters();
   if (params.list) { f.universe = params.list; }
   let lists = [];
@@ -114,6 +116,12 @@ export async function render(view, arg, params) {
         <button class="btn sm" id="csv-btn" disabled>Export CSV</button>
         <button class="btn sm" id="save-btn" disabled>Save as watchlist</button>
       </div>
+      <div class="sel-bar hidden" id="sel-bar">
+        <span><b id="sel-n">0</b> selected</span>
+        <button class="btn sm primary" id="sel-add">＋ Add to watchlist</button>
+        <button class="btn sm" id="sel-clear">Clear</button>
+        <span class="muted small grow">Tip: Shift-click a box to select a range.</span>
+      </div>
       <div class="tbl-wrap" id="results" style="max-height:calc(100vh - 150px)"><div class="empty">No scan yet.</div></div>
     </section>
   </div>`;
@@ -137,7 +145,15 @@ export async function render(view, arg, params) {
     try { await api(`/api/scan/${S.job.id}/save-list`, { method: "POST", body: { name } }); toast(`<b>Saved</b>${esc(name)} (${S.results.size} stocks)`, "ok"); }
     catch (e) { toastErr(e); }
   };
+  $("#sel-clear").onclick = () => { S.sel.clear(); drawResults(); };
+  $("#sel-add").onclick = (e) => openAddToList(e.currentTarget, selItems([...S.sel]));
+  $("#results").addEventListener("pointerdown", () => { S.pressed = true; });
+  const up = () => setTimeout(() => { if (S) S.pressed = false; }, 0);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+  S.cleanup.push(() => { window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); });
   $("#results").onclick = (e) => {
+    if (handleSelect(e)) return;
     const th = e.target.closest("th.sortable");
     if (th) {
       const k = th.dataset.k;
@@ -252,6 +268,7 @@ async function startScan() {
     const job = await api("/api/scan", { method: "POST", body: f });
     S.results = new Map();
     S.limit = 300;
+    S.sel.clear(); S.lastSel = null;
     attach(job);
   } catch (e) { toastErr(e); }
 }
@@ -327,7 +344,13 @@ let drawPending = false;
 function scheduleDraw() {
   if (drawPending) return;
   drawPending = true;
-  setTimeout(() => { drawPending = false; if (S && S.alive) { drawResults(); if (S.job) progress(S.job); } }, 600);
+  const run = () => {
+    // never swap the table out from under a click in progress
+    if (S && S.alive && S.pressed) { setTimeout(run, 150); return; }
+    drawPending = false;
+    if (S && S.alive) { drawResults(); if (S.job) progress(S.job); }
+  };
+  setTimeout(run, 600);
 }
 
 function view(s, f) { return f.include_forming ? s.live : s.conf; }
@@ -360,6 +383,7 @@ function drawResults() {
   const rows = [...S.results.values()];
   if (!rows.length) {
     el.innerHTML = `<div class="empty">${S.job.status === "running" ? "Scanning… matches will appear here as they are found." : "No stocks match these filters."}</div>`;
+    drawSelBar();
     return;
   }
   const { k, dir } = S.sort;
@@ -371,12 +395,15 @@ function drawResults() {
   const th = (key, label, cls = "") => `<th class="sortable ${cls}" data-k="${key}">${label}${k === key ? `<span class="arr"> ${dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`;
   const live = state.status && state.status.live;
   const flash = S.flash; S.flash = new Set();
+  S.shownKeys = shown.map((r) => r.key);
+  const nSel = S.shownKeys.filter((k) => S.sel.has(k)).length;
+  const selTh = `<th class="selc"><input type="checkbox" id="sel-all" title="Select all shown" ${nSel && nSel === shown.length ? "checked" : ""}></th>`;
   let html;
   if (S.mode === "matrix") {
-    html = `<table class="tbl matrix"><thead><tr>${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}
+    html = `<table class="tbl matrix"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}
       ${f.timeframes.map((t) => th("sig_" + t, t)).join("")}</tr></thead><tbody>
-      ${shown.map((r) => `<tr class="click ${r.match === false ? "stale" : ""} ${flash.has(r.key) ? "flash" : ""}" data-sym="${esc(r.symbol)}">
-        <td class="sym">${esc(r.symbol)}</td><td class="num mono">${fmtNum(r.ltp)}</td><td class="num ${pctClass(r.chg_pct)}">${fmtPct(r.chg_pct)}</td>
+      ${shown.map((r) => `<tr class="click ${r.match === false ? "stale" : ""} ${flash.has(r.key) ? "flash" : ""}${S.sel.has(r.key) ? " sel" : ""}" data-sym="${esc(r.symbol)}" data-key="${esc(r.key)}">
+        ${selTd(r)}<td class="sym">${esc(r.symbol)}${addBtn(r)}</td><td class="num mono">${fmtNum(r.ltp)}</td><td class="num ${pctClass(r.chg_pct)}">${fmtPct(r.chg_pct)}</td>
         ${f.timeframes.map((t) => {
           const s = r.tfs[t];
           if (!s || s.empty) return `<td class="cell" data-tf="${t}">–</td>`;
@@ -387,14 +414,14 @@ function drawResults() {
         }).join("")}</tr>`).join("")}</tbody></table>`;
   } else {
     const p = f.timeframes[0];
-    html = `<table class="tbl"><thead><tr>${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}${th("vol", "Volume", "num")}
+    html = `<table class="tbl"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}${th("vol", "Volume", "num")}
       ${f.timeframes.map((t) => th("sig_" + t, `${t}${t === p && f.timeframes.length > 1 ? " ★" : ""}`)).join("")}
       ${th("dist", `vs SMA (${p})`, "num")}</tr></thead><tbody>
       ${shown.map((r) => {
         const ps = r.tfs[p];
         const isLive = live && live.connected && r.match !== undefined;
-        return `<tr class="click ${r.match === false ? "stale" : ""} ${flash.has(r.key) ? "flash" : ""}" data-sym="${esc(r.symbol)}" title="${r.match === false ? "No longer matches the filters (live update)" : ""}">
-          <td class="sym">${esc(r.symbol)}${isLive ? '<span class="live-dot" title="Live"></span>' : ""}<small>${esc(r.name || "")}</small></td>
+        return `<tr class="click ${r.match === false ? "stale" : ""} ${flash.has(r.key) ? "flash" : ""}${S.sel.has(r.key) ? " sel" : ""}" data-sym="${esc(r.symbol)}" data-key="${esc(r.key)}" title="${r.match === false ? "No longer matches the filters (live update)" : ""}">
+          ${selTd(r)}<td class="sym">${esc(r.symbol)}${isLive ? '<span class="live-dot" title="Live"></span>' : ""}${addBtn(r)}<small>${esc(r.name || "")}</small></td>
           <td class="num mono">${fmtNum(r.ltp)}</td><td class="num ${pctClass(r.chg_pct)}">${fmtPct(r.chg_pct)}</td><td class="num">${fmtVol(r.vol)}</td>
           ${f.timeframes.map((t) => {
             const s = r.tfs[t];
@@ -409,4 +436,54 @@ function drawResults() {
   }
   if (rows.length > shown.length) html += `<div class="empty"><button class="btn" id="more-btn">Show more (${rows.length - shown.length} hidden)</button></div>`;
   el.innerHTML = html;
+  const all = $("#sel-all");
+  if (all) all.indeterminate = nSel > 0 && nSel < shown.length;
+  drawSelBar();
+}
+
+// ------------------------------------------------------------------ selection → watchlists
+const selTd = (r) => `<td class="selc"><input type="checkbox" data-sel="${esc(r.key)}" ${S.sel.has(r.key) ? "checked" : ""}></td>`;
+const addBtn = (r) => `<button class="addbtn" data-add="${esc(r.key)}" title="Add ${esc(r.symbol)} to a watchlist">＋</button>`;
+
+function selItems(keys) {
+  return keys.map((k) => ({ key: k, symbol: (S.results.get(k) || {}).symbol || k }));
+}
+
+function drawSelBar() {
+  // drop selections that are no longer in the results
+  for (const k of S.sel) if (!S.results.has(k)) S.sel.delete(k);
+  const bar = $("#sel-bar");
+  if (!bar) return;
+  bar.classList.toggle("hidden", S.sel.size === 0);
+  $("#sel-n").textContent = S.sel.size;
+}
+
+function handleSelect(e) {
+  const add = e.target.closest("button[data-add]");
+  if (add) {
+    // a selected row's ＋ acts on the whole selection, like a music player
+    const k = add.dataset.add;
+    openAddToList(add, selItems(S.sel.has(k) && S.sel.size > 1 ? [...S.sel] : [k]));
+    return true;
+  }
+  if (e.target.id === "sel-all") {
+    const on = e.target.checked;
+    S.shownKeys.forEach((k) => (on ? S.sel.add(k) : S.sel.delete(k)));
+    drawResults();
+    return true;
+  }
+  const td = e.target.closest("td.selc, th.selc");
+  if (!td) return false;
+  const box = td.querySelector("input");
+  if (!box || box.id === "sel-all") { if (box && e.target !== box) box.click(); return true; }
+  const k = box.dataset.sel;
+  const on = e.target === box ? box.checked : !S.sel.has(k);
+  if (e.shiftKey && S.lastSel && S.lastSel !== k) {
+    const a = S.shownKeys.indexOf(S.lastSel), b = S.shownKeys.indexOf(k);
+    if (a >= 0 && b >= 0) S.shownKeys.slice(Math.min(a, b), Math.max(a, b) + 1).forEach((x) => (on ? S.sel.add(x) : S.sel.delete(x)));
+  }
+  on ? S.sel.add(k) : S.sel.delete(k);
+  S.lastSel = k;
+  drawResults();
+  return true;
 }

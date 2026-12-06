@@ -102,11 +102,19 @@ export async function mountPanel(el, opts) {
     e.preventDefault();
     if (list[i].symbol !== cur) openSymbol(list[i].symbol);
   };
+  const onLists = async (e) => {
+    const cur = currentSrc();
+    await fillSources();
+    if (!P || !P.alive) return;
+    if (e.detail && e.detail.id === cur) loadBoard(false);   // the list on screen changed
+  };
   bus.addEventListener("ticks", onTicks);
   bus.addEventListener("rows", onRows);
+  bus.addEventListener("lists-changed", onLists);
   document.addEventListener("keydown", onKey);
   const timer = setInterval(() => { if (Date.now() - cache.loadedAt > REFRESH_MS && !cache.loading) loadBoard(false); }, 5000);
   P.cleanup.push(() => bus.removeEventListener("ticks", onTicks), () => bus.removeEventListener("rows", onRows),
+    () => bus.removeEventListener("lists-changed", onLists),
     () => document.removeEventListener("keydown", onKey), () => clearInterval(timer));
 
   await fillSources();
