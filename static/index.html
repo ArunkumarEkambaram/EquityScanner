@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Equity Scanner</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M0 0h16L0 16z' fill='%23006400'/><path d='M16 0v16H0z' fill='%238B0000'/></svg>">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    document.documentElement.dataset.theme = localStorage.getItem("es-theme") || "light";
+    document.documentElement.dataset.palette = localStorage.getItem("es-palette") || "script";
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo"></span>Equity Scanner</div>
+    <nav id="nav">
+      <a href="#/scanner" data-r="scanner">Scanner</a>
+      <a href="#/chart" data-r="chart">Chart</a>
+      <a href="#/lists" data-r="lists">Watchlists</a>
+      <a href="#/alerts" data-r="alerts">Alerts</a>
+      <a href="#/settings" data-r="settings">Settings</a>
+    </nav>
+    <div class="gsearch">
+      <input id="gsearch" placeholder="Search NSE symbol or company…  ( / )" autocomplete="off" spellcheck="false">
+      <div id="gsearch-dd" class="dd hidden"></div>
+    </div>
+    <div class="pills">
+      <span id="pill-mode" class="pill" title="Data source"></span>
+      <span id="pill-live" class="pill" title="Live feed"></span>
+      <span id="pill-mkt" class="pill" title="Market"></span>
+      <button id="theme-btn" class="icon-btn" title="Toggle dark mode">☾ / ☀</button>
+    </div>
+  </header>
+  <div id="banner"></div>
+  <main id="view"></main>
+  <div id="toasts"></div>
+
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

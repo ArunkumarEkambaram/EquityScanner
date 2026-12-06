@@ -1,0 +1,132 @@
+# Equity Scanner
+
+A browser app (Python + FastAPI backend) that runs your **"Equity Scanner" Pine Script** on NSE stocks
+using **Upstox** data. It scans the whole NSE (or your own lists) on any timeframe, shows a
+TradingView-style chart with all the script's overlays, streams live prices, and alerts you when
+signals fire.
+
+![Timeframes](https://img.shields.io/badge/timeframes-1m%20to%201M-blue) ![Data](https://img.shields.io/badge/data-Upstox%20V3-purple)
+
+## What it does
+
+| Page | What you get |
+|---|---|
+| **Scanner** | Scan *All NSE equities*, an uploaded watchlist, or typed symbols on one or more timeframes (1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 1D, 1W, 1M). Filter by trend (Up / Down / Range), position state (In Entry / In Exit / Flat), EMA 10 vs 20, distance from the SMA, **fresh signals** (Entry / Exit / Close / LB / LS within N bars), **multi-timeframe alignment**, price, day change % and volume. Results are shown as a table or an **MTF matrix**, can be exported to CSV or saved as a watchlist, and matches **update live**. Auto-rescan every N minutes. |
+| **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve and trade list. Prices tick live. |
+| **Watchlists** | Upload a CSV/TXT, paste symbols, or import NIFTY 50/100/200/500 and other indices. Your **TradingView watchlist export** (`NSE:RELIANCE,NSE:TCS,…`) works as-is. Switch any list to **Live** to stream it. |
+| **Alerts** | Alerts for **confirmed** signals, sent the moment a candle of an alert timeframe closes: an in-app toast, an optional **browser notification + sound**, and optional **Telegram**. All are off by default except the in-app toast and sound. |
+| **Settings** | Upstox token, strategy inputs, live feed, alerts, rate limits, colour-blind-safe chart palette, cache. |
+
+## Setup (Windows / macOS / Linux)
+
+1. Install **Python 3.10 or newer** from python.org. On Windows, tick *"Add python to PATH"*.
+2. Unzip this folder, open a terminal inside it and install the requirements once:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Start the app:
+   ```bash
+   python run.py
+   ```
+   Your browser opens **http://localhost:8000**. On Windows you can double-click `start_windows.bat`;
+   on macOS/Linux run `./start.sh`.
+
+The app starts in **Demo mode** with synthetic prices, so you can explore every screen right away.
+
+### Connect Upstox (each trading day)
+
+1. One-time: create an app at <https://account.upstox.com/developer/apps> (redirect URL can be `http://localhost:8000`).
+2. Each morning, generate an **access token** for that app.
+3. In **Settings → Upstox connection**, paste the token and press **Save & verify**. The app switches to real data.
+
+Upstox tokens expire every day at about **3:30 AM IST**. The app shows a red banner when yours has expired.
+The token is saved only on your PC, in `data/settings.json`.
+
+## How the strategy is reproduced
+
+`backend/strategy.py` is a line-by-line port of the Pine script:
+
+* `ta.ema`, `ta.sma`, and `ta.atr` (an RMA of true range) are seeded the same way as in Pine.
+* The range channel is `SMA ± ATR(40) × 0.618`, and `f_range` works out the trend direction:
+  **Range** (orange), **Up** (green) or **Down** (red).
+* The `f_condition` state machine produces **Entry** (`f_buy`), **Exit** (`f_sell`) and **Close** (`f_close`).
+* **LB** and **LS** are `ta.crossover` and `ta.crossunder` of EMA 20 against the SMA.
+* *Use Current Time? = off* reproduces `request.security(…, i_tf, ta.sma(...))` with no lookahead.
+  Historical bars use the last completed higher-timeframe bar; the forming bar uses the developing value.
+
+`tests/test_strategy.py` checks the vectorised engine against a literal bar-by-bar translation of
+the script, with Pine's `na` rules, on every bar (`python -m pytest tests`).
+
+**Confirmed vs forming.** The scanner uses closed candles by default, so it never repaints. Tick
+*Include the still-forming candle* to see what TradingView shows live. Signals on a forming candle
+carry a dashed **forming** badge, and alerts only fire on confirmed bars.
+
+## Data, speed and Upstox limits
+
+Upstox allows **50 requests/s, 500/min and 2,000 per 30 min**. The app stays just under these limits
+(you can change them in Settings) and caches candles in `data/cache.sqlite`.
+
+| Scan | First time | Later |
+|---|---|---|
+| All NSE (~2,000 stocks), **1D / 1W / 1M** | ~1 request per stock (10 years of daily history) → ~30 min | seconds: today's and yesterday's bars come from bulk quotes (500 stocks per request) |
+| All NSE, **intraday** (1m–4h) | ~2 requests per stock → about an hour | ~1 request per stock per rescan (today's candles) → ~30 min for the whole market |
+| A watchlist of 50–200 stocks | seconds to a minute | seconds |
+
+Tips for fast intraday scanning:
+
+* **Use the price / change / volume filters.** They run first, on bulk quotes, so stocks that fail
+  them cost no candle requests at all.
+* **Hybrid live mode** (the default): stocks being streamed (Live watchlists, the current scan's
+  matches, the open chart) build today's candles from WebSocket ticks. Re-scanning them costs no
+  requests, and their rows update every few seconds.
+* **Power user:** make a watchlist of the stocks you care about, switch it to **Live**, and set
+  *Feed mode = LTPC* (up to 5,000 stocks). Intraday scans of that list then use streamed candles.
+  In LTPC mode live candles carry no volume; *Full* mode (up to 2,000 stocks) gives exact 1-minute
+  OHLC and volume.
+* After the close, today's candles are saved into history, so the next morning needs no history
+  requests for stocks you scanned today.
+
+How timeframes are built: **1m, 3m, 5m, 10m and 15m** come from 1-minute candles (12 days by default).
+**30m, 1h, 2h and 4h** come from 30-minute candles (85 days). **1D, 1W and 1M** come from daily candles
+(10 years). Intraday bars are anchored at 09:15 IST, like TradingView's NSE session; for example, 4h
+bars are 09:15–13:15 and 13:15–15:30.
+
+## Alerts
+
+*Settings → Alerts* (or the Alerts page):
+
+* **Timeframes**: which bar closes trigger checks (default 5m, 15m, 1h, 1D).
+* **Signals**: Entry, Exit, Close, LB, LS.
+* **Browser notifications**: allow the permission prompt. Notifications appear while the app tab is open.
+* **Telegram**: create a bot with @BotFather, send it any message, get your chat id (for example from
+  @userinfobot), enter both, then press *Test Telegram*.
+
+Alerts cover every stock being streamed: Live watchlists, the current scan's matches and the open chart.
+
+## Folder layout
+
+```
+run.py                 start the server (python run.py --port 8000 --no-browser)
+backend/
+  strategy.py          Pine Script port, summaries, signal history, backtest
+  timeframes.py        NSE session, resampling, bar-close logic
+  upstox_client.py     Upstox REST V3 + rate limiter
+  live.py              Market Data Feed V3 (protobuf WebSocket), tick → candle builder, alert checks
+  market_data.py       cache + incremental history + today's candles
+  scanner.py           scan jobs and filters
+  demo.py              synthetic demo data / simulated market clock
+  proto/               Upstox MarketDataFeedV3 protobuf definitions (from the official SDK)
+static/                browser UI (vanilla JS + TradingView Lightweight Charts)
+data/                  created at runtime: settings, cache, watchlists, alert log
+tests/                 strategy tests
+```
+
+## Notes and limitations
+
+* NSE holidays aren't modelled. A holiday simply has no candles, and on that day only a few
+  extra history requests are made.
+* Demo mode uses made-up prices. Its "market" is pinned to 13:00 IST of the last trading day, so
+  live ticks and alerts can be tried at any time.
+* The backtest uses the history available for that timeframe (for example, 12 days of 1-minute
+  data). It's a quick sanity check, not a full backtesting engine.
+* This is a personal analysis tool, not investment advice.
