@@ -328,7 +328,7 @@ def signal_history(r: dict, forming: bool, limit: int = 300) -> list[dict]:
 
 # --------------------------------------------------------------------------- backtest
 def backtest(r: dict, mode: str = "long", fill: str = "close", fee_pct: float = 0.05,
-             forming: bool = False) -> dict:
+             forming: bool = False, curve: bool = True) -> dict:
     """mode: 'long' (Entry -> Close/Exit) or 'longshort' (Entry long, Exit short, Close flat).
     fill: 'close' = signal bar close, 'next_open' = next bar open. fee_pct per side."""
     n = len(r["ts"])
@@ -438,6 +438,8 @@ def backtest(r: dict, mode: str = "long", fill: str = "close", fee_pct: float = 
         "avg_bars": round(float(np.mean([t["bars"] for t in closed])), 1) if closed else None,
         "open_trade": trades[-1] if trades and trades[-1]["open"] else None,
     }
+    if not curve:   # scanner: stats only
+        return {"stats": stats}
     eq_curve = [{"t": int(ts[i]), "v": round(float(equity[i] * 100 - 100), 3)} for i in range(n)]
     return {"stats": stats, "trades": list(reversed(trades)), "equity": eq_curve}
 

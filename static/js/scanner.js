@@ -9,6 +9,7 @@ const DEFAULTS = {
   universe: "all", symbols: "", timeframes: ["15m"], trend: "any", state: "any", ema: "any",
   signals: [], signal_within: 3, signal_scope: "primary", include_forming: false, mtf_align: "none",
   sma_dist_max: "", price_min: "", price_max: "", chg_min: "", chg_max: "", vol_basis: "today", vol_min: "",
+  bt_mode: "long", calmar_min: "",
 };
 
 let S = null; // page state
@@ -97,6 +98,15 @@ export async function render(view, arg, params) {
         <div class="hint">Price, change and today/previous volume are checked first from bulk quotes (500 stocks per request), so they make full-market scans much faster.</div>
       </details>
 
+      <details class="sect" open><summary>Backtest (Calmar ratio)</summary>
+        <div class="row2">
+          <div><label class="fl">Strategy</label><select id="f-bt_mode"><option value="long">Long only</option><option value="longshort">Long + Short</option></select></div>
+          <div><label class="fl">Min Calmar</label><input type="number" id="f-calmar_min" step="0.1" placeholder="e.g. 0.5"></div>
+        </div>
+        <div class="hint">The <b>Calmar</b> column runs the chart's backtest on the primary timeframe (CAGR ÷ max drawdown, fill at signal close, fee from Settings).
+          It needs at least 3 months of history, so it's shown for <b>1D, 1W and 1M</b>. Intraday timeframes show –.</div>
+      </details>
+
       <div class="actions">
         <button class="btn primary" id="scan-btn" style="flex:1">Scan</button>
         <button class="btn" id="reset-btn" title="Reset filters">Reset</button>
@@ -157,7 +167,7 @@ export async function render(view, arg, params) {
     const th = e.target.closest("th.sortable");
     if (th) {
       const k = th.dataset.k;
-      S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : 1 };
+      S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : (k === "calmar" ? -1 : 1) };   // Calmar: best first
       store("scan-sort", S.sort);
       drawResults();
       return;
@@ -203,7 +213,7 @@ function applyFilters(f) {
   drawTfs();
   $$(".seg[data-f]").forEach((seg) => $$("button", seg).forEach((b) => b.classList.toggle("on", b.dataset.v === f[seg.dataset.f])));
   $$("#f-signals .chip").forEach((c) => c.classList.toggle("on", (f.signals || []).includes(c.dataset.s)));
-  for (const k of ["sma_dist_max", "signal_within", "signal_scope", "mtf_align", "price_min", "price_max", "chg_min", "chg_max", "vol_basis", "vol_min"]) {
+  for (const k of ["sma_dist_max", "signal_within", "signal_scope", "mtf_align", "price_min", "price_max", "chg_min", "chg_max", "vol_basis", "vol_min", "bt_mode", "calmar_min"]) {
     const el = $("#f-" + k);
     if (el) el.value = f[k] ?? "";
   }
@@ -225,7 +235,7 @@ function readFilters() {
   f.symbols = $("#f-symbols").value;
   $$(".seg[data-f]").forEach((seg) => { const on = $("button.on", seg); f[seg.dataset.f] = on ? on.dataset.v : "any"; });
   f.signals = $$("#f-signals .chip.on").map((c) => c.dataset.s);
-  for (const k of ["sma_dist_max", "signal_within", "signal_scope", "mtf_align", "price_min", "price_max", "chg_min", "chg_max", "vol_basis", "vol_min"]) {
+  for (const k of ["sma_dist_max", "signal_within", "signal_scope", "mtf_align", "price_min", "price_max", "chg_min", "chg_max", "vol_basis", "vol_min", "bt_mode", "calmar_min"]) {
     f[k] = $("#f-" + k).value;
   }
   f.include_forming = $("#f-include_forming").checked;
@@ -362,6 +372,7 @@ function sortVal(r, k, f) {
     case "ltp": return r.ltp ?? -1;
     case "chg": return r.chg_pct ?? -999;
     case "vol": return r.vol ?? -1;
+    case "calmar": return r.bt && r.bt.calmar !== null && r.bt.calmar !== undefined ? r.bt.calmar : null;
     case "dist": return p && p.dist_sma !== undefined && p.dist_sma !== null ? Math.abs(p.dist_sma) : 1e9;
     default: {
       if (k.startsWith("sig")) {
@@ -389,10 +400,13 @@ function drawResults() {
   const { k, dir } = S.sort;
   rows.sort((a, b) => {
     const va = sortVal(a, k, f), vb = sortVal(b, k, f);
+    if (va === null || vb === null) return (va === null) - (vb === null) || a.symbol.localeCompare(b.symbol);   // blanks last
     return (va < vb ? -1 : va > vb ? 1 : 0) * dir || a.symbol.localeCompare(b.symbol);
   });
   const shown = rows.slice(0, S.limit);
-  const th = (key, label, cls = "") => `<th class="sortable ${cls}" data-k="${key}">${label}${k === key ? `<span class="arr"> ${dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`;
+  const th = (key, label, cls = "", tip = "") => `<th class="sortable ${cls}" data-k="${key}"${tip ? ` title="${esc(tip)}"` : ""}>${label}${k === key ? `<span class="arr"> ${dir > 0 ? "▲" : "▼"}</span>` : ""}</th>`;
+  const calmarTh = (f) => th("calmar", `Calmar (${f.timeframes[0]})`, "num",
+    `Backtest of the ${f.bt_mode === "longshort" ? "Long + Short" : "Long only"} strategy on ${f.timeframes[0]}: CAGR ÷ max drawdown. Higher is better.`);
   const live = state.status && state.status.live;
   const flash = S.flash; S.flash = new Set();
   S.shownKeys = shown.map((r) => r.key);
@@ -400,10 +414,10 @@ function drawResults() {
   const selTh = `<th class="selc"><input type="checkbox" id="sel-all" title="Select all shown" ${nSel && nSel === shown.length ? "checked" : ""}></th>`;
   let html;
   if (S.mode === "matrix") {
-    html = `<table class="tbl matrix"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}
+    html = `<table class="tbl matrix"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}${calmarTh(f)}
       ${f.timeframes.map((t) => th("sig_" + t, t)).join("")}</tr></thead><tbody>
       ${shown.map((r) => `<tr class="click ${r.match === false ? "stale" : ""} ${flash.has(r.key) ? "flash" : ""}${S.sel.has(r.key) ? " sel" : ""}" data-sym="${esc(r.symbol)}" data-key="${esc(r.key)}">
-        ${selTd(r)}<td class="sym">${esc(r.symbol)}${addBtn(r)}</td><td class="num mono">${fmtNum(r.ltp)}</td><td class="num ${pctClass(r.chg_pct)}">${fmtPct(r.chg_pct)}</td>
+        ${selTd(r)}<td class="sym">${esc(r.symbol)}${addBtn(r)}</td><td class="num mono">${fmtNum(r.ltp)}</td><td class="num ${pctClass(r.chg_pct)}">${fmtPct(r.chg_pct)}</td>${calmarTd(r)}
         ${f.timeframes.map((t) => {
           const s = r.tfs[t];
           if (!s || s.empty) return `<td class="cell" data-tf="${t}">–</td>`;
@@ -416,7 +430,7 @@ function drawResults() {
     const p = f.timeframes[0];
     html = `<table class="tbl"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}${th("vol", "Volume", "num")}
       ${f.timeframes.map((t) => th("sig_" + t, `${t}${t === p && f.timeframes.length > 1 ? " ★" : ""}`)).join("")}
-      ${th("dist", `vs SMA (${p})`, "num")}</tr></thead><tbody>
+      ${th("dist", `vs SMA (${p})`, "num")}${calmarTh(f)}</tr></thead><tbody>
       ${shown.map((r) => {
         const ps = r.tfs[p];
         const isLive = live && live.connected && r.match !== undefined;
@@ -431,7 +445,7 @@ function drawResults() {
               ? ` <span class="forming" title="${s.live.last.type} on the forming candle">${s.live.last.type}?</span>` : "";
             return `<td data-tf="${t}">${trendPill(v.trend)} <span class="small">${STATE[v.state]}</span><br>${sigLabel(v.last, f.include_forming && s.forming)}${fl}</td>`;
           }).join("")}
-          <td class="num ${pctClass(ps && ps.dist_sma)}">${ps && !ps.empty ? fmtPct(ps.dist_sma) : "–"}</td></tr>`;
+          <td class="num ${pctClass(ps && ps.dist_sma)}">${ps && !ps.empty ? fmtPct(ps.dist_sma) : "–"}</td>${calmarTd(r)}</tr>`;
       }).join("")}</tbody></table>`;
   }
   if (rows.length > shown.length) html += `<div class="empty"><button class="btn" id="more-btn">Show more (${rows.length - shown.length} hidden)</button></div>`;
@@ -439,6 +453,20 @@ function drawResults() {
   const all = $("#sel-all");
   if (all) all.indeterminate = nSel > 0 && nSel < shown.length;
   drawSelBar();
+}
+
+function calmarTd(r) {
+  const b = r.bt;
+  if (!b) return `<td class="num muted">–</td>`;
+  if (b.calmar === null || b.calmar === undefined) {
+    const why = b.cagr === null || b.cagr === undefined
+      ? `Only ${fmtNum(b.years * 12, 1)} months of ${b.tf} history; Calmar needs at least 3 months (use 1D, 1W or 1M).`
+      : "No drawdown in this period, so the ratio is undefined.";
+    return `<td class="num muted" title="${esc(why)}">–</td>`;
+  }
+  const tip = `${b.tf} · ${b.mode === "longshort" ? "Long + Short" : "Long only"} · ${fmtNum(b.years, 1)} years\n`
+    + `CAGR ${fmtPct(b.cagr)} ÷ max drawdown ${fmtNum(Math.abs(b.max_dd))}%\nNet return ${fmtPct(b.total_ret)} · ${b.trades} trades`;
+  return `<td class="num mono ${pctClass(b.calmar)}" title="${esc(tip)}">${fmtNum(b.calmar, 2)}</td>`;
 }
 
 // ------------------------------------------------------------------ selection → watchlists

@@ -32,8 +32,12 @@ DEFAULT_FILTERS = {
     "chg_min": None, "chg_max": None,
     "vol_basis": "today",         # today | prev | avg20
     "vol_min": None,
+    "bt_mode": "long",            # Calmar column: backtest 'long' | 'longshort' on the primary TF
+    "calmar_min": None,           # Calmar ratio >= x
     "params": None,               # strategy param overrides
 }
+
+MIN_BT_YEARS = 0.25   # same rule as the chart's backtest: shorter periods get no CAGR/Calmar
 
 TREND = {"up": 1, "down": -1, "range": 0}
 STATE = {"long": 1, "short": -1, "flat": 0}
@@ -53,16 +57,33 @@ def normalize(f: dict) -> dict:
     out.update({k: v for k, v in (f or {}).items() if k in DEFAULT_FILTERS})
     tfs = [get_tf(t).code for t in (out["timeframes"] or ["15m"])]
     out["timeframes"] = list(dict.fromkeys(tfs))
-    for k in ("sma_dist_max", "price_min", "price_max", "chg_min", "chg_max", "vol_min"):
+    out["bt_mode"] = "longshort" if out["bt_mode"] == "longshort" else "long"
+    for k in ("calmar_min", "sma_dist_max", "price_min", "price_max", "chg_min", "chg_max", "vol_min"):
         out[k] = _num(out[k])
     out["signal_within"] = int(_num(out["signal_within"]) or 0)
     return out
 
 
-def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int) -> dict:
-    """Per-TF summaries for one stock from already-built TF arrays (sync, CPU only)."""
+def backtest_summary(arr, tf, p: S.Params, htf_arr, mode: str) -> dict:
+    """CAGR / Calmar of the chart's backtest (full history, signal-close fills, settings fee)."""
+    out = {"tf": tf.code, "mode": mode, "calmar": None, "cagr": None, "max_dd": None, "trades": 0,
+           "years": round((float(arr[-1, 0]) - float(arr[0, 0])) / (365.25 * 86400), 2)}
+    if out["years"] < MIN_BT_YEARS:   # not enough history (e.g. intraday TFs): skip the work
+        return out
+    r, forming = S.run_on_tf(arr, tf, p, htf_arr)
+    fee = float(settings.get("backtest", "fee_pct") or 0)
+    st = S.backtest(r, mode, "close", fee, forming, curve=False)["stats"]
+    out.update({k: st[k] for k in ("calmar", "cagr", "max_dd", "trades", "years", "total_ret")})
+    return out
+
+
+def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int,
+              bt_mode: str | None = None) -> dict:
+    """Per-TF summaries for one stock from already-built TF arrays (sync, CPU only).
+    bt_mode: also backtest the first (primary) TF for the Calmar column; None skips it."""
     inst = instruments.get(key) or {"symbol": key, "name": ""}
     row = {"key": key, "symbol": inst["symbol"], "name": inst.get("name", ""), "tfs": {}}
+    primary = next(iter(arrays), None)
     for code, arr in arrays.items():
         tf = get_tf(code)
         if arr is None or len(arr) == 0:
@@ -72,6 +93,8 @@ def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int) -
         row["tfs"][code] = S.summarize(r, tf, forming)
         if code == "1D":
             row["avg_vol20"] = row["tfs"][code]["avg_vol20"]
+        if bt_mode and code == primary:
+            row["bt"] = backtest_summary(arr, tf, p, htf_arr, bt_mode)
     q = md.quote_info(key)
     if q:
         row.update({"ltp": q["ltp"], "chg_pct": q["chg_pct"], "vol": q["vol"], "vol_prev": q["vol_prev"],
@@ -88,10 +111,10 @@ def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int) -
 
 
 async def compute_row(md, key: str, tfs: list[str], p: S.Params, max_age: float, max_bars: int,
-                      need_avg20: bool = False) -> dict:
+                      need_avg20: bool = False, bt_mode: str | None = None) -> dict:
     arrays = {code: await md.get_tf(key, code, max_age) for code in tfs}
     htf_arr = None if p.use_current_tf else await md.get_tf(key, p.htf, max_age)
-    row = await asyncio.to_thread(build_row, md, key, arrays, htf_arr, p, max_bars)
+    row = await asyncio.to_thread(build_row, md, key, arrays, htf_arr, p, max_bars, bt_mode)
     if need_avg20 and "avg_vol20" not in row:
         d = await md.get_tf(key, "1D", max_age)
         if len(d):
@@ -99,7 +122,8 @@ async def compute_row(md, key: str, tfs: list[str], p: S.Params, max_age: float,
     return row
 
 
-def compute_row_cached(md, key: str, tfs: list[str], p: S.Params, max_bars: int) -> dict | None:
+def compute_row_cached(md, key: str, tfs: list[str], p: S.Params, max_bars: int,
+                       bt_mode: str | None = None) -> dict | None:
     arrays = {}
     for code in tfs:
         a = md.get_tf_cached(key, code)
@@ -107,7 +131,7 @@ def compute_row_cached(md, key: str, tfs: list[str], p: S.Params, max_bars: int)
             return None
         arrays[code] = a
     htf_arr = None if p.use_current_tf else md.get_tf_cached(key, p.htf)
-    return build_row(md, key, arrays, htf_arr, p, max_bars)
+    return build_row(md, key, arrays, htf_arr, p, max_bars, bt_mode)
 
 
 def prefilter(q: dict | None, f: dict) -> bool:
@@ -166,6 +190,10 @@ def passes(row: dict, f: dict) -> bool:
     if f["sma_dist_max"] is not None:
         if p.get("dist_sma") is None or abs(p["dist_sma"]) > f["sma_dist_max"]:
             return False
+    if f["calmar_min"] is not None:
+        c = (row.get("bt") or {}).get("calmar")
+        if c is None or c < f["calmar_min"]:
+            return False
     if f["signals"]:
         if f["signal_scope"] == "primary":
             ok = _sig_ok(p, f)
@@ -215,6 +243,8 @@ class ScanJob:
         self.cancelled = False
         self.version = 0
         self.task: asyncio.Task | None = None
+        # the chart's watchlist panel has no Calmar column, so board jobs skip the backtest
+        self.bt_mode = None if kind == "board" else self.f["bt_mode"]
 
     def keys_for_universe(self) -> list[str]:
         if self.explicit_keys is not None:
@@ -263,7 +293,8 @@ class ScanJob:
                     if self.cancelled:
                         return
                     try:
-                        row = await compute_row(md, k, f["timeframes"], self.params, max_age, max_bars, need_avg20)
+                        row = await compute_row(md, k, f["timeframes"], self.params, max_age, max_bars, need_avg20,
+                                                self.bt_mode)
                         if self.keep_all or passes(row, f):
                             self.results[k] = row
                             self.version += 1
@@ -311,14 +342,17 @@ class ScanJob:
         buf = io.StringIO()
         w = csv.writer(buf)
         tfs = self.f["timeframes"]
-        head = ["Symbol", "Name", "LTP", "Chg%", "Volume"]
+        head = ["Symbol", "Name", "LTP", "Chg%", "Volume", f"Calmar ({tfs[0]})", f"CAGR% ({tfs[0]})",
+                f"Max DD% ({tfs[0]})"]
         for t in tfs:
             head += [f"{t} Trend", f"{t} State", f"{t} Last signal", f"{t} Bars ago", f"{t} Dist SMA%"]
         w.writerow(head)
         names = {1: "Up", -1: "Down", 0: "Range"}
         states = {1: "Entry", -1: "Exit", 0: "Flat"}
         for r in sorted(self.results.values(), key=lambda x: x["symbol"]):
-            line = [r["symbol"], r.get("name"), r.get("ltp"), r.get("chg_pct"), r.get("vol")]
+            bt = r.get("bt") or {}
+            line = [r["symbol"], r.get("name"), r.get("ltp"), r.get("chg_pct"), r.get("vol"),
+                    bt.get("calmar"), bt.get("cagr"), bt.get("max_dd")]
             for t in tfs:
                 s = r["tfs"].get(t) or {}
                 v = (s.get("live") if self.f["include_forming"] else s.get("conf")) or {}
