@@ -1,7 +1,8 @@
 // Watchlist side panel on the chart page (TradingView-style): pick a watchlist (or the last scan's
 // matches), see LTP / change % / the strategy's signal on the chart timeframe, click or ↑/↓ to switch charts.
-import { api, $, esc, fmtNum, fmtPct, pctClass, store, toast, toastErr } from "./util.js";
-import { bus, go, wsSend } from "./app.js";
+import { api, $, esc, fmtNum, fmtPct, fmtVol, pctClass, store, toast, toastErr } from "./util.js";
+import { bus, go, wsSend, state } from "./app.js";
+import { FUND, fmtCr, fundEnabled, listenFund, requestFund } from "./fundamentals.js";
 
 const REFRESH_MS = 60000;
 const SCAN_SRC = "__scan";
@@ -15,11 +16,61 @@ const cache = {
   rows: new Map(),                      // key -> board row
   jobId: null, version: -1, loadedAt: 0, loading: false,
   scroll: 0,
+  fundReq: new Set(),                   // symbols whose fundamentals were asked for
 };
 let P = null; // mounted panel
 
+// ------------------------------------------------------------------ columns (TradingView-style "Customize columns")
+const SYMBOL_W = 92;   // the symbol column's minimum width
+const fundCell = (field, fmt) => (r) => {
+  const e = FUND.get(r.symbol);
+  if (!e) return `<span class="num muted"${cache.fundReq.has(r.symbol) ? ' title="Fetching from Screener.in…">…' : ">–"}</span>`;
+  const v = e.data ? e.data[field] : null;
+  return v === null || v === undefined
+    ? `<span class="num muted"${e.error ? ` title="${esc(e.error === "not_found" ? "Not on Screener.in" : e.error)}"` : ""}>–</span>`
+    : `<span class="num mono">${fmt(v)}</span>`;
+};
+const fundSort = (field) => (r) => { const e = FUND.get(r.symbol); const v = e && e.data ? e.data[field] : null; return v ?? -Infinity; };
+const sigView = (r) => (r.tfs && r.tfs[cache.tf] && r.tfs[cache.tf].conf) || {};
+const COLS = [
+  { id: "ltp", name: "Last", w: 64, head: () => "Last",
+    cell: (r) => `<span class="num mono" data-f="ltp">${r.ltp != null ? fmtNum(r.ltp) : "–"}</span>`, sort: (r) => r.ltp ?? -Infinity },
+  { id: "chg_abs", name: "Change", w: 56, head: () => "Chg",
+    cell: (r) => { const v = chgAbs(r); return `<span class="num mono ${pctClass(v)}" data-f="chg_abs">${v != null ? (v > 0 ? "+" : "") + fmtNum(v) : "–"}</span>`; },
+    sort: (r) => chgAbs(r) ?? -Infinity },
+  { id: "chg", name: "Change %", w: 56, head: () => "Chg%",
+    cell: (r) => `<span class="num mono ${pctClass(r.chg_pct)}" data-f="chg">${r.chg_pct != null ? fmtPct(r.chg_pct) : "–"}</span>`, sort: (r) => r.chg_pct ?? -Infinity },
+  { id: "vol", name: "Volume", w: 54, head: () => "Vol",
+    cell: (r) => `<span class="num mono">${r.vol != null ? fmtVol(r.vol) : "–"}</span>`, sort: (r) => r.vol ?? -Infinity },
+  { id: "calmar", name: "Calmar ratio", w: 44, head: () => "Calmar",
+    tip: () => `Calmar ratio (CAGR ÷ max drawdown) of the ${btMode() === "longshort" ? "Long + Short" : "Long only"} backtest on ${btTf(P.tf)}, as in the chart's Backtest. Higher is better.`,
+    cell: (r) => calmarCell(r), sort: (r) => (r.bt && r.bt.calmar != null ? r.bt.calmar : -Infinity) },
+  { id: "sig", name: "Trend & last signal", w: 76, head: () => esc(P.tf || ""), tip: () => "Strategy on the chart timeframe: trend, last signal and bars since",
+    cell: (r) => `<span class="g">${sigCell(r)}</span>`,
+    sort: (r) => { const v = sigView(r); return (v.trend ?? -2) * 1000 - Math.min(999, v.last ? v.last.ago : 999); } },
+  { id: "dist", name: "Distance from SMA %", w: 54, head: () => "vs SMA", tip: () => "Close vs the trend SMA on the chart timeframe",
+    cell: (r) => { const s = r.tfs && r.tfs[cache.tf]; const v = s && !s.empty ? s.dist_sma : null; return `<span class="num mono ${pctClass(v)}">${v != null ? fmtPct(v, 1) : "–"}</span>`; },
+    sort: (r) => { const s = r.tfs && r.tfs[cache.tf]; return s && s.dist_sma != null ? s.dist_sma : -Infinity; } },
+  { id: "mcap", name: "Market cap", w: 70, fund: true, head: () => "Mkt cap", cell: fundCell("mcap", (v) => fmtCr(v).replace("₹", "")), sort: fundSort("mcap") },
+  { id: "pe", name: "P/E", w: 40, fund: true, head: () => "P/E", cell: fundCell("pe", (v) => fmtNum(v, 1)), sort: fundSort("pe") },
+  { id: "roce", name: "ROCE %", w: 44, fund: true, head: () => "ROCE", cell: fundCell("roce", (v) => fmtNum(v, 1)), sort: fundSort("roce") },
+  { id: "de", name: "Debt / equity", w: 40, fund: true, head: () => "D/E", cell: fundCell("de", (v) => fmtNum(v, 2)), sort: fundSort("de") },
+];
+const DEFAULT_COLS = ["ltp", "chg", "calmar", "sig"];
+const chgAbs = (r) => (r.ltp != null && r.prev_close ? Math.round((r.ltp - r.prev_close) * 100) / 100 : null);
+
+function activeCols() {
+  const want = new Set(panelPrefs().cols || DEFAULT_COLS);
+  const fundOn = fundEnabled(state.status);
+  return COLS.filter((c) => want.has(c.id) && (!c.fund || fundOn));
+}
+export function panelWidth() {
+  const cols = activeCols();
+  return Math.max(300, Math.min(760, SYMBOL_W + cols.reduce((a, c) => a + c.w, 0) + cols.length * 4 + 24));
+}
+
 export function panelPrefs() {
-  return { side: "right", open: true, sort: "list", dir: 1, ...(store("wl-panel") || {}) };
+  return { side: "right", open: true, sort: "list", dir: 1, cols: DEFAULT_COLS, ...(store("wl-panel") || {}) };
 }
 function savePrefs(p) { store("wl-panel", p); }
 
@@ -46,6 +97,8 @@ export async function mountPanel(el, opts) {
   el.innerHTML = `
     <div class="wl-hd">
       <select id="wl-src" title="Watchlist"></select>
+      <button class="icon-btn" id="wl-colbtn" title="Customize columns">⚙</button>
+      <div class="popover wl-colmenu hidden" id="wl-colmenu"></div>
       <button class="icon-btn" id="wl-refresh" title="Refresh now">⟳</button>
       <button class="icon-btn" id="wl-side" title="Move panel to the ${pr.side === "right" ? "left" : "right"}">⇆</button>
       <button class="icon-btn" id="wl-close" title="Hide watchlist">✕</button>
@@ -54,19 +107,16 @@ export async function mountPanel(el, opts) {
       <input id="wl-filter" placeholder="Filter…" value="${esc(P.filter)}" spellcheck="false" autocomplete="off">
       <span class="muted small" id="wl-meta"></span>
     </div>
-    <div class="wl-cols">
-      <span data-s="symbol">Symbol</span><span data-s="ltp" class="num">LTP</span>
-      <span data-s="chg" class="num">Chg%</span>
-      <span data-s="calmar" class="num" title="Calmar ratio (CAGR ÷ max drawdown) of the ${btMode() === "longshort" ? "Long + Short" : "Long only"} backtest on ${btTf(P.tf)}, as in the chart's Backtest. Higher is better.">Calmar</span>
-      <span data-s="sig" title="Strategy on the chart timeframe">${esc(P.tf || "")}</span>
-    </div>
+    <div class="wl-cols" id="wl-cols"></div>
     <div class="wl-body" id="wl-body"><div class="empty small">Loading…</div></div>`;
 
   $("#wl-close", el).onclick = () => { const p = panelPrefs(); p.open = false; savePrefs(p); P.onToggle && P.onToggle(); };
   $("#wl-side", el).onclick = () => { const p = panelPrefs(); p.side = p.side === "right" ? "left" : "right"; savePrefs(p); P.onToggle && P.onToggle(); };
   $("#wl-refresh", el).onclick = () => loadBoard(true);
+  setupColMenu();
+  applyCols();
   $("#wl-filter", el).oninput = (e) => { P.filter = e.target.value; store("wl-filter", P.filter); drawRows(); };
-  $(".wl-cols", el).onclick = (e) => {
+  $("#wl-cols", el).onclick = (e) => {
     const s = e.target.closest("[data-s]");
     if (!s) return;
     const p = panelPrefs();
@@ -114,12 +164,16 @@ export async function mountPanel(el, opts) {
     if (!P || !P.alive) return;
     if (e.detail && e.detail.id === cur && !e.detail.panel) loadBoard(false);   // the list on screen changed elsewhere
   };
+  let fundT = null;
+  const onFund = () => { if (!fundT) fundT = setTimeout(() => { fundT = null; drawRows(); }, 300); };
   bus.addEventListener("ticks", onTicks);
   bus.addEventListener("rows", onRows);
+  bus.addEventListener("fund", onFund);
   bus.addEventListener("lists-changed", onLists);
   document.addEventListener("keydown", onKey);
   const timer = setInterval(() => { if (Date.now() - cache.loadedAt > REFRESH_MS && !cache.loading) loadBoard(false); }, 5000);
   P.cleanup.push(() => bus.removeEventListener("ticks", onTicks), () => bus.removeEventListener("rows", onRows),
+    () => bus.removeEventListener("fund", onFund), () => clearTimeout(fundT),
     () => bus.removeEventListener("lists-changed", onLists),
     () => document.removeEventListener("keydown", onKey), () => clearInterval(timer));
 
@@ -185,6 +239,7 @@ async function loadBoard(showSpinner) {
     Object.assign(cache, { src, tf, pkey, symbols: r.symbols, jobId: r.id, version: -1, loadedAt: Date.now() });
     if (!P || !P.alive) return;
     drawRows(true);
+    wantFund();
     subscribe();
     await poll(r.id);
   } catch (e) {
@@ -283,15 +338,8 @@ async function removeSymbol(key) {
 
 function sortKey(r, k) {
   if (k === "symbol") return r.symbol;
-  if (k === "ltp") return r.ltp ?? -Infinity;
-  if (k === "chg") return r.chg_pct ?? -Infinity;
-  if (k === "calmar") return r.bt && r.bt.calmar != null ? r.bt.calmar : -Infinity;
-  if (k === "sig") {
-    const v = (r.tfs && r.tfs[cache.tf] && r.tfs[cache.tf].conf) || {};
-    // trend first, then freshest signal
-    return (v.trend ?? -2) * 1000 - Math.min(999, v.last ? v.last.ago : 999);
-  }
-  return 0;
+  const c = COLS.find((x) => x.id === k);
+  return c ? c.sort(r) : 0;
 }
 
 function visibleRows() {
@@ -313,6 +361,7 @@ function drawRows(restoreScroll) {
   const body = $("#wl-body", P.el);
   if (!body) return;
   const p = panelPrefs();
+  const cols = activeCols();
   P.el.querySelectorAll(".wl-cols [data-s]").forEach((h) => {
     h.classList.toggle("on", h.dataset.s === p.sort);
     h.dataset.arr = h.dataset.s === p.sort ? (p.dir === 1 ? "▲" : "▼") : "";
@@ -332,10 +381,7 @@ function drawRows(restoreScroll) {
   body.innerHTML = list.length ? list.map((r) => `
     <div class="wl-row${r.symbol === cur ? " cur" : ""}" data-sym="${esc(r.symbol)}" data-key="${esc(r.key)}" title="${esc(r.name || "")}">
       <span class="s">${esc(r.symbol)}</span>
-      <span class="num mono" data-f="ltp">${r.ltp != null ? fmtNum(r.ltp) : "–"}</span>
-      <span class="num mono ${pctClass(r.chg_pct)}" data-f="chg">${r.chg_pct != null ? fmtPct(r.chg_pct) : "–"}</span>
-      ${calmarCell(r)}
-      <span class="g">${sigCell(r)}</span>
+      ${cols.map((c) => c.cell(r)).join("")}
       ${canRemove ? `<button class="wl-x" title="Remove ${esc(r.symbol)} from this watchlist">×</button>` : ""}
     </div>`).join("") : `<div class="empty small">No match for “${esc(P.filter)}”.</div>`;
   if (restoreScroll) {
@@ -359,14 +405,80 @@ function onTick(data) {
     if (r.prev_close) r.chg_pct = Math.round((tk.ltp - r.prev_close) / r.prev_close * 10000) / 100;
     const el = body && body.querySelector(`.wl-row[data-key="${CSS.escape(key)}"]`);
     if (!el) continue;
-    el.querySelector('[data-f="ltp"]').textContent = fmtNum(r.ltp);
+    const l = el.querySelector('[data-f="ltp"]');
+    if (l) l.textContent = fmtNum(r.ltp);
     const c = el.querySelector('[data-f="chg"]');
-    c.textContent = r.chg_pct != null ? fmtPct(r.chg_pct) : "–";
-    c.className = `num mono ${pctClass(r.chg_pct)}`;
-    if (old != null && old !== tk.ltp) {
+    if (c) { c.textContent = r.chg_pct != null ? fmtPct(r.chg_pct) : "–"; c.className = `num mono ${pctClass(r.chg_pct)}`; }
+    const a = el.querySelector('[data-f="chg_abs"]');
+    if (a) { const v = chgAbs(r); a.textContent = v != null ? (v > 0 ? "+" : "") + fmtNum(v) : "–"; a.className = `num mono ${pctClass(v)}`; }
+    if (old != null && old !== tk.ltp && l) {
       el.classList.remove("tick-up", "tick-dn");
       void el.offsetWidth;
       el.classList.add(tk.ltp > old ? "tick-up" : "tick-dn");
     }
   }
+}
+
+// ------------------------------------------------------------------ customize columns
+function applyCols() {
+  if (!P || !P.alive) return;
+  const cols = activeCols();
+  const tpl = `minmax(${SYMBOL_W - 20}px, 1fr) ${cols.map((c) => c.w + "px").join(" ")}`;
+  P.el.style.setProperty("--wl-grid", tpl);
+  const lay = P.el.closest(".chart-layout");
+  if (lay) lay.style.setProperty("--wl-w", panelWidth() + "px");
+  $("#wl-cols", P.el).innerHTML = `<span data-s="symbol">Symbol</span>` +
+    cols.map((c) => `<span data-s="${c.id}" class="${c.id === "sig" ? "" : "num"}"${c.tip ? ` title="${esc(c.tip())}"` : ""}>${c.head()}</span>`).join("");
+  wantFund();
+}
+
+function setupColMenu() {
+  const btn = $("#wl-colbtn", P.el), menu = $("#wl-colmenu", P.el);
+  const draw = () => {
+    const on = new Set(panelPrefs().cols || DEFAULT_COLS);
+    const fundOn = fundEnabled(state.status);
+    const item = (c) => `<label class="check"><input type="checkbox" data-col="${c.id}" ${on.has(c.id) ? "checked" : ""}> ${esc(c.name)}</label>`;
+    menu.innerHTML = `<div class="wl-mh">Customize columns</div>
+      ${COLS.filter((c) => !c.fund).map(item).join("")}
+      ${fundOn ? `<div class="wl-mh">Fundamentals <span class="muted">(Screener.in)</span></div>${COLS.filter((c) => c.fund).map(item).join("")}` : ""}
+      <button class="btn sm" id="wl-colreset" style="margin-top:8px;width:100%">Reset to default</button>`;
+  };
+  btn.onclick = (e) => { e.stopPropagation(); draw(); menu.classList.toggle("hidden"); };
+  menu.onclick = (e) => e.stopPropagation();
+  menu.onchange = (e) => {
+    const id = e.target.dataset && e.target.dataset.col;
+    if (!id) return;
+    const p = panelPrefs();
+    const on = new Set(p.cols || DEFAULT_COLS);
+    if (e.target.checked) on.add(id); else on.delete(id);
+    p.cols = COLS.map((c) => c.id).filter((x) => on.has(x));   // keep a fixed order
+    if (!on.has(p.sort) && p.sort !== "symbol") { p.sort = "list"; p.dir = 1; }
+    savePrefs(p);
+    applyCols();
+    drawRows();
+  };
+  menu.addEventListener("click", (e) => {
+    if (e.target.id !== "wl-colreset") return;
+    const p = panelPrefs(); p.cols = [...DEFAULT_COLS]; savePrefs(p);
+    draw(); applyCols(); drawRows();
+  });
+  const close = () => menu.classList.add("hidden");
+  document.addEventListener("click", close);
+  P.cleanup.push(() => document.removeEventListener("click", close));
+}
+
+// Fundamentals columns on: ask the server for the list's stocks it doesn't have yet (1 per second).
+function wantFund() {
+  if (!P || !P.alive || !activeCols().some((c) => c.fund) || !cache.symbols.length) return;
+  listenFund();
+  const fresh = (sy) => { const e = FUND.get(sy); return e && (e.data || e.error) && Date.now() / 1000 - e.t < 6 * 86400; };
+  const want = cache.symbols.map((x) => x.symbol).filter((sy) => !cache.fundReq.has(sy) && !fresh(sy));
+  if (!want.length) return;
+  want.forEach((sy) => cache.fundReq.add(sy));
+  (async () => {
+    for (let i = 0; i < want.length; i += 300) {
+      try { await requestFund(want.slice(i, i + 300)); } catch (e) { toastErr(e); return; }
+    }
+    drawRows();
+  })();
 }

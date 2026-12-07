@@ -230,8 +230,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 }
 
 /* ---------- chart page: watchlist side panel */
-.chart-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; align-items: start; }
-.chart-layout.side-left { grid-template-columns: 380px minmax(0, 1fr); }
+.chart-layout { display: grid; grid-template-columns: minmax(0, 1fr) var(--wl-w, 380px); gap: 14px; align-items: start; }
+.chart-layout.side-left { grid-template-columns: var(--wl-w, 380px) minmax(0, 1fr); }
 .chart-layout.side-left .wl-panel { order: -1; }
 .chart-layout.wl-off { grid-template-columns: minmax(0, 1fr); }
 .chart-layout.wl-off .wl-panel { display: none; }
@@ -243,7 +243,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .wl-sub { display: flex; gap: 8px; align-items: center; padding: 0 8px 6px; }
 .wl-sub input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .wl-sub .muted { white-space: nowrap; }
-.wl-cols, .wl-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 54px 42px 74px; gap: 4px; align-items: center; padding: 0 10px; }
+.wl-cols, .wl-row { display: grid; grid-template-columns: var(--wl-grid, minmax(72px, 1fr) 64px 56px 44px 76px); gap: 4px; align-items: center; padding: 0 10px; }
 .wl-row { position: relative; }
 .wl-x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; border: 1px solid var(--border);
         border-radius: 4px; background: var(--surface); color: var(--text-2); font-size: 14px; line-height: 1; cursor: pointer; display: none; }
@@ -338,3 +338,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tbl td.fpend { color: var(--text-2); }
 .btn.toggle.on { background: var(--accent-soft, rgba(37,99,235,.12)); border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }
 .tile .v.sm { font-size: 15px; }
+
+/* watchlist panel: customize columns */
+.wl-hd { position: relative; }
+.wl-colmenu { right: 6px; top: 40px; width: 220px; padding: 8px 12px 10px; }
+.wl-colmenu .check { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
+.wl-mh { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); margin: 6px 0 4px; }
+.wl-cols [data-s="sig"], .wl-row .g { padding-left: 6px; }
