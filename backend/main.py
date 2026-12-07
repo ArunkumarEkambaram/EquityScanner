@@ -180,6 +180,16 @@ async def index():
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+@app.middleware("http")
+async def no_stale_ui(request, call_next):
+    # Without this the browser may keep serving old JS/CSS after a `git pull` (heuristic caching).
+    # "no-cache" still lets it reuse a file, but only after the server confirms it is unchanged (304).
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 # --------------------------------------------------------------------------- status/settings
 @app.get("/api/status")
 async def status():
