@@ -23,7 +23,7 @@ from .market_data import MarketData
 from .scanner import ScanManager, tf_list
 from .store import Store
 from .timeframes import IST_OFF, TF_ORDER, clock, get_tf
-from .upstox_client import ApiError, RateLimiter, TokenError, UpstoxClient
+from .upstox_client import ApiError, RateLimiter, TokenError, UpstoxClient, jwt_claims
 
 
 class State:
@@ -46,14 +46,24 @@ def _limits():
     return int(rl.get("per_sec", 40)), int(rl.get("per_min", 450)), int(rl.get("per_30min", 1900))
 
 
+def _tokens() -> list[tuple[str, str]]:
+    """Saved Upstox tokens in order of preference: the year-long analytics token, then the daily one."""
+    out = []
+    if settings.get("upstox_analytics_token"):
+        out.append(("analytics", settings.get("upstox_analytics_token")))
+    if settings.get("upstox_token"):
+        out.append(("access", settings.get("upstox_token")))
+    return out
+
+
 async def apply_mode():
     """Create the data provider for the configured mode and (re)start the live feed."""
     old = st.provider
-    if settings.get("mode") == "upstox" and settings.get("upstox_token"):
+    if settings.get("mode") == "upstox" and _tokens():
         if st.limiter is None:
             st.limiter = RateLimiter(*_limits())
         st.limiter.set_limits(*_limits())
-        st.provider = UpstoxClient(lambda: settings.get("upstox_token"), st.limiter)
+        st.provider = UpstoxClient(_tokens, st.limiter)
         st.mode = "upstox"
         clock.offset = demo_clock_offset(time.time()) if os.environ.get("ES_FORCE_SIM_CLOCK") else 0.0
     else:
@@ -128,18 +138,36 @@ def _clean(a, nd=2):
     return out
 
 
+def analytics_status() -> dict:
+    tok = settings.get("upstox_analytics_token")
+    if not tok:
+        return {"set": False}
+    saved = settings.get("analytics_saved_at")
+    exp = jwt_claims(tok).get("exp")
+    approx = not isinstance(exp, (int, float))
+    if approx:
+        exp = (saved or time.time()) + 365 * 86400   # Upstox: valid for 1 year from generation
+    days = (exp - time.time()) / 86400
+    return {"set": True, "expires_at": int(exp), "expires_text": T.fmt_ts(exp, False), "approx": approx,
+            "days_left": int(days), "expired": days <= 0, "expiring": 0 < days <= 14,
+            "rejected": bool(st.provider and "analytics" in getattr(st.provider, "bad", ()))}
+
+
 def token_status() -> dict:
     tok = settings.get("upstox_token")
     saved = settings.get("token_saved_at")
+    an = analytics_status()
     likely_expired = False
-    if tok and saved:
+    if tok and saved and not (an["set"] and not an["expired"] and not an["rejected"]):
         now = time.time()
         d = T.ist_day(now)
         expiry = T.day_start(d) + int(3.5 * 3600)
         if now < expiry:
             expiry -= 86400
         likely_expired = saved < expiry
-    return {"set": bool(tok), "saved_at": saved, "likely_expired": likely_expired,
+    return {"set": bool(tok) or an["set"], "saved_at": saved, "likely_expired": likely_expired,
+            "access_set": bool(tok), "analytics": an,
+            "active": getattr(st.provider, "active_kind", None) if st.mode == "upstox" else None,
             "ok": getattr(st.provider, "token_ok", None) if st.mode == "upstox" else None}
 
 
@@ -180,11 +208,12 @@ async def get_settings():
 async def post_settings(patch: dict):
     patch = dict(patch)
     # never wipe secrets with empty form fields
-    if not patch.get("upstox_token"):
-        patch.pop("upstox_token", None)
+    for f in ("upstox_token", "upstox_analytics_token"):
+        if not patch.get(f):
+            patch.pop(f, None)
     if "alerts" in patch and not (patch["alerts"].get("telegram_bot_token") or "").strip():
         patch["alerts"].pop("telegram_bot_token", None)
-    for k in ("token_set", "token_hint", "token_saved_at"):
+    for k in ("token_set", "token_hint", "token_saved_at", "analytics_set", "analytics_hint", "analytics_saved_at"):
         patch.pop(k, None)
     if "alerts" in patch:
         patch["alerts"].pop("telegram_token_set", None)
@@ -200,31 +229,61 @@ async def post_settings(patch: dict):
     return settings.public()
 
 
+def _looks_like_analytics(tok: str) -> bool:
+    c = jwt_claims(tok)
+    exp, iat = c.get("exp"), c.get("iat")
+    return isinstance(exp, (int, float)) and isinstance(iat, (int, float)) and exp - iat > 3 * 86400
+
+
 @app.post("/api/token")
 async def set_token(body: dict):
+    """Save a token. kind: 'access' (daily) or 'analytics' (1 year, read-only)."""
     tok = (body.get("token") or "").strip()
+    if tok.lower().startswith("bearer "):
+        tok = tok[7:].strip()
     if not tok:
         raise HTTPException(400, "Token is empty")
-    settings.update({"upstox_token": tok, "mode": "upstox"})
+    kind = body.get("kind") or "access"
+    note = None
+    if kind == "access" and _looks_like_analytics(tok):
+        kind, note = "analytics", "This is a long-lived analytics token, so it was saved as one."
+    field = "upstox_analytics_token" if kind == "analytics" else "upstox_token"
+    settings.update({field: tok, "mode": "upstox"})
     await apply_mode()
+    out = await _verify(kind)
+    out["kind"] = kind
+    if note:
+        out["note"] = note
+    return out
+
+
+async def _verify(kind: str | None = None) -> dict:
     try:
-        prof = await st.provider.profile()
-        return {"ok": True, "profile": {k: prof.get(k) for k in ("user_name", "user_id", "email", "broker")}}
+        r = await st.provider.check(kind)
+        return {"ok": True, **r, "token": token_status()}
     except TokenError as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": str(e), "token": token_status()}
     except Exception as e:
-        return {"ok": False, "error": f"Saved, but could not verify: {e}"}
+        return {"ok": False, "error": f"Saved, but could not verify: {e}", "token": token_status()}
 
 
 @app.post("/api/token/test")
 async def test_token():
     if st.mode != "upstox":
         return {"ok": False, "error": "Running in demo mode"}
-    try:
-        prof = await st.provider.profile()
-        return {"ok": True, "profile": {k: prof.get(k) for k in ("user_name", "user_id", "broker")}}
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    st.provider.bad.clear()   # give tokens rejected earlier another chance
+    st.provider.token_ok = None
+    return await _verify()
+
+
+@app.post("/api/token/clear")
+async def clear_token(body: dict):
+    field = "upstox_analytics_token" if body.get("kind") == "analytics" else "upstox_token"
+    settings.update({field: ""})
+    if not _tokens():
+        settings.update({"mode": "demo"})
+    await apply_mode()
+    return {"ok": True, "token": token_status(), "mode": st.mode}
 
 
 @app.post("/api/mode")
@@ -232,8 +291,8 @@ async def set_mode(body: dict):
     mode = body.get("mode")
     if mode not in ("demo", "upstox"):
         raise HTTPException(400, "mode must be demo or upstox")
-    if mode == "upstox" and not settings.get("upstox_token"):
-        raise HTTPException(400, "Paste your Upstox access token first")
+    if mode == "upstox" and not _tokens():
+        raise HTTPException(400, "Paste your Upstox access or analytics token first")
     settings.update({"mode": mode})
     await apply_mode()
     return {"mode": st.mode}

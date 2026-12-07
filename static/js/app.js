@@ -128,9 +128,16 @@ function renderStatus(s) {
   const b = $("#banner");
   let html = "";
   if (s.mode === "demo") {
-    html = `<div class="banner warn">You're viewing <b>synthetic demo data</b>. Paste your Upstox access token in <a href="#/settings">Settings</a> to scan real NSE data.</div>`;
-  } else if (s.token.ok === false || s.token.likely_expired) {
-    html = `<div class="banner err">Your Upstox token ${s.token.ok === false ? "was rejected" : "has probably expired (tokens expire daily ~3:30 AM IST)"}. <a href="#/settings">Paste a fresh token</a>.</div>`;
+    html = `<div class="banner warn">You're viewing <b>synthetic demo data</b>. Add an Upstox token in <a href="#/settings">Settings</a> (the year-long analytics token is easiest) to scan real NSE data.</div>`;
+  } else {
+    const an = s.token.analytics || {};
+    if (s.token.ok === false || s.token.likely_expired) {
+      html = `<div class="banner err">Your Upstox ${an.set ? "tokens were" : "token"} ${s.token.ok === false ? "rejected" : "has probably expired (daily tokens expire ~3:30 AM IST)"}. <a href="#/settings">Paste a fresh token</a>, or use a year-long analytics token.</div>`;
+    } else if (an.set && (an.rejected || an.expired)) {
+      html = `<div class="banner warn">Your Upstox analytics token ${an.expired ? "has expired" : "was rejected"}, so the app is using your daily access token. <a href="#/settings">Generate a new analytics token</a>.</div>`;
+    } else if (an.expiring) {
+      html = `<div class="banner warn">Your Upstox analytics token expires on <b>${esc(an.expires_text)}</b> (${an.days_left} day${an.days_left === 1 ? "" : "s"} left). <a href="#/settings">Generate a new one</a> before then.</div>`;
+    }
   }
   if (s.instruments.count === 0) html += `<div class="banner warn">Loading the NSE instrument list…</div>`;
   if (b.innerHTML !== html) b.innerHTML = html;
@@ -190,6 +197,7 @@ setupTheme();
 connectWs();
 refreshStatus();
 setInterval(refreshStatus, 4000);
+bus.addEventListener("refresh-status", refreshStatus);   // e.g. right after a token is saved
 bus.addEventListener("status", (e) => { if (state.status) { state.status.live = e.detail.status; renderStatus(state.status); } });
 route();
 

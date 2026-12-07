@@ -16,8 +16,10 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 
 DEFAULTS = {
     "mode": "demo",                 # 'demo' (synthetic data) | 'upstox'
-    "upstox_token": "",
+    "upstox_token": "",             # daily access token (expires ~3:30 AM IST)
     "token_saved_at": None,
+    "upstox_analytics_token": "",   # read-only analytics token (valid 1 year); preferred when set
+    "analytics_saved_at": None,
     "strategy": {
         "src": "close", "ema_fast1": 10, "ema_fast2": 20, "sma_len": 40,
         "range_len": 0.618, "use_current_tf": True, "htf": "1D",
@@ -76,12 +78,13 @@ class Settings:
 
     def update(self, patch: dict):
         with self._lock:
-            if "upstox_token" in patch:
-                tok = (patch.get("upstox_token") or "").strip()
-                if tok.lower().startswith("bearer "):
-                    tok = tok[7:].strip()
-                patch["upstox_token"] = tok
-                patch["token_saved_at"] = time.time() if tok else None
+            for field, stamp in (("upstox_token", "token_saved_at"), ("upstox_analytics_token", "analytics_saved_at")):
+                if field in patch:
+                    tok = (patch.get(field) or "").strip()
+                    if tok.lower().startswith("bearer "):
+                        tok = tok[7:].strip()
+                    patch[field] = tok
+                    patch[stamp] = time.time() if tok else None
             self.data = _merge(self.data, patch)
             self.save()
 
@@ -97,6 +100,10 @@ class Settings:
         d["upstox_token"] = ""
         d["token_set"] = bool(tok)
         d["token_hint"] = (tok[:6] + "..." + tok[-4:]) if len(tok) > 12 else ""
+        at = d.get("upstox_analytics_token") or ""
+        d["upstox_analytics_token"] = ""
+        d["analytics_set"] = bool(at)
+        d["analytics_hint"] = (at[:6] + "..." + at[-4:]) if len(at) > 12 else ""
         bt = d["alerts"].get("telegram_bot_token") or ""
         d["alerts"]["telegram_bot_token"] = ""
         d["alerts"]["telegram_token_set"] = bool(bt)

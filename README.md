@@ -33,14 +33,25 @@ signals fire.
 
 The app starts in **Demo mode** with synthetic prices, so you can explore every screen right away.
 
-### Connect Upstox (each trading day)
+### Connect Upstox
 
-1. One-time: create an app at <https://account.upstox.com/developer/apps> (redirect URL can be `http://localhost:8000`).
-2. Each morning, generate an **access token** for that app.
-3. In **Settings → Upstox connection**, paste the token and press **Save & verify**. The app switches to real data.
+**Recommended: analytics token (valid for 1 year, no daily login).** It's a read-only token for market
+data (candles, quotes and the live feed), which is all this app needs.
 
-Upstox tokens expire every day at about **3:30 AM IST**. The app shows a red banner when yours has expired.
-The token is saved only on your PC, in `data/settings.json`.
+1. Open <https://account.upstox.com/developer/apps#analytics> (the **Analytics** tab).
+2. Click **Generate Token**, then **Confirm**, and copy the token.
+3. In **Settings → Upstox connection → Analytics token**, paste it and press **Save & verify**.
+
+The app shows the expiry date and a reminder banner two weeks before it expires. Upstox allows only
+**one analytics token per account**, and generating a new one cancels the old one. If another project
+uses it too, paste the same token into both.
+
+**Alternative: daily access token.** Create an app at <https://account.upstox.com/developer/apps>
+(redirect URL can be `http://localhost:8000`), generate an access token each morning and paste it under
+**Daily access token**. These expire every day at about **3:30 AM IST**.
+
+You can save both. The app uses the analytics token and falls back to the daily token if Upstox ever
+rejects the analytics token. Tokens are saved only on your PC, in `data/settings.json`.
 
 ## How the strategy is reproduced
 

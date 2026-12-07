@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
 import time
 from collections import deque
@@ -87,9 +89,24 @@ def _rows(candles) -> list[list[float]]:
     return out
 
 
+def jwt_claims(tok: str) -> dict:
+    """Claims of a JWT (unverified; only used to show expiry dates). {} if it isn't one."""
+    try:
+        part = tok.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        return json.loads(base64.urlsafe_b64decode(part.encode()))
+    except Exception:
+        return {}
+
+
 class UpstoxClient:
     def __init__(self, token_getter, limiter: RateLimiter):
+        """token_getter() -> [(kind, token), ...] in order of preference ('analytics', 'access').
+        A token Upstox rejects (401) is skipped for the rest of this client's life and the next
+        one is tried, so an expired daily token never blocks a valid analytics token or vice versa."""
         self.token_getter = token_getter
+        self.bad: set[str] = set()
+        self.active_kind: str | None = None
         self.limiter = limiter
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=15.0),
                                       limits=httpx.Limits(max_connections=20, max_keepalive_connections=20))
@@ -100,16 +117,25 @@ class UpstoxClient:
     async def close(self):
         await self.http.aclose()
 
-    def _headers(self):
-        tok = self.token_getter()
-        if not tok:
-            raise TokenError("No Upstox access token set. Paste it in Settings.")
-        return {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
+    def _pick(self, only: str | None = None):
+        cands = [(k, t) for k, t in self.token_getter() if t and (only is None or k == only)]
+        if not cands:
+            raise TokenError("No Upstox token set. Paste one in Settings.")
+        if only:
+            return cands[0]
+        for k, t in cands:
+            if k not in self.bad:
+                return k, t
+        raise TokenError(self.last_error or "Upstox rejected every saved token (401). Paste a fresh token in Settings.")
 
-    async def get(self, path: str, params: dict | None = None, retries: int = 4):
+    async def get(self, path: str, params: dict | None = None, retries: int = 4, only: str | None = None):
+        """only: use just this kind of token (no fallback), e.g. to verify a newly pasted token."""
         url = path if path.startswith("http") else API + path
         for attempt in range(retries + 1):
-            headers = self._headers()
+            kind, tok = self._pick(only)      # per request: concurrent requests may use different tokens
+            if not only:
+                self.active_kind = kind
+            headers = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
             await self.limiter.acquire()
             self.requests += 1
             try:
@@ -121,8 +147,14 @@ class UpstoxClient:
                 await asyncio.sleep(1.5 * (attempt + 1))
                 continue
             if resp.status_code == 401:
+                self.bad.add(kind)
+                name = "analytics token" if kind == "analytics" else "access token"
+                self.last_error = f"Upstox {name} invalid or expired (401). Paste a fresh one in Settings."
+                if not only and any(k not in self.bad and t for k, t in self.token_getter()):
+                    continue          # fall back to the other saved token
+                if only and any(k not in self.bad and t for k, t in self.token_getter()):
+                    raise TokenError(self.last_error)   # the other token still works: not a global failure
                 self.token_ok = False
-                self.last_error = "Upstox token invalid or expired (401). Paste a fresh token in Settings."
                 raise TokenError(self.last_error)
             if resp.status_code == 429:
                 self.last_error = "Rate limited by Upstox (429); backing off"
@@ -149,6 +181,19 @@ class UpstoxClient:
         raise ApiError(self.last_error or "Request failed")
 
     # ------------------------------------------------------------------ endpoints
+    async def check(self, kind: str | None = None) -> dict:
+        """Verify one token (kind) or the one in use. The analytics token can't read the user
+        profile (that needs a whitelisted static IP), so it's checked with a market quote instead."""
+        kind = kind or self._pick()[0]
+        if kind == "analytics":
+            d = await self.get("/v3/market-quote/ohlc", params={"instrument_key": "NSE_INDEX|Nifty 50", "interval": "1d"},
+                               only="analytics")
+            v = next(iter((d.get("data") or {}).values()), {})
+            return {"kind": "analytics", "nifty": v.get("last_price")}
+        d = await self.get("/v2/user/profile", only="access")
+        prof = d.get("data") or {}
+        return {"kind": "access", "profile": {k: prof.get(k) for k in ("user_name", "user_id", "broker")}}
+
     async def profile(self) -> dict:
         d = await self.get("/v2/user/profile")
         return d.get("data") or {}
