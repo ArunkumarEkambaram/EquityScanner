@@ -468,7 +468,13 @@ async function loadBacktest() {
     const s = d.stats;
     const intr = isIntraday(d.tf);
     $("#bt-sub").textContent = `${d.tf} · ${d.bars} bars · ${fmtTime(d.from, intr)} → ${fmtTime(d.to, intr)}`;
-    const tile = (l, v, cls = "") => `<div class="tile"><div class="l">${l}</div><div class="v ${cls}">${v}</div></div>`;
+    const tile = (l, v, cls = "", tip = "") => `<div class="tile"${tip ? ` title="${esc(tip)}"` : ""}><div class="l">${l}</div><div class="v ${cls}">${v}</div></div>`;
+    const span = `${fmtNum(s.years, 1)} years`;
+    const shortTip = `Needs at least 3 months of data to annualise; this backtest covers ${fmtNum(s.years * 365.25, 0)} days.`;
+    const cagrTip = s.cagr === null ? shortTip : `Compound annual growth rate of the strategy over ${span}.`;
+    const calTip = s.cagr === null ? shortTip
+      : s.calmar === null ? "No drawdown in this period, so the ratio is undefined."
+      : `CAGR ${fmtPct(s.cagr)} ÷ max drawdown ${fmtNum(Math.abs(s.max_dd))}% over ${span}. Higher is better; above 1 means the yearly return beat the worst drawdown.`;
     $("#bt").innerHTML = `
       <div class="tiles">
         ${tile("Net return", fmtPct(s.total_ret), pctClass(s.total_ret))}
@@ -479,6 +485,8 @@ async function loadBacktest() {
         ${tile("Avg win / loss", `${s.avg_win === null ? "–" : fmtPct(s.avg_win, 1)} / ${s.avg_loss === null ? "–" : fmtPct(s.avg_loss, 1)}`)}
         ${tile("Profit factor", s.profit_factor ?? "–")}
         ${tile("Max drawdown", fmtPct(s.max_dd), "down-t")}
+        ${tile("CAGR", s.cagr === null ? "–" : fmtPct(s.cagr), s.cagr === null ? "" : pctClass(s.cagr), cagrTip)}
+        ${tile("Calmar ratio", s.calmar === null ? "–" : fmtNum(s.calmar, 2), s.calmar === null ? "" : pctClass(s.calmar), calTip)}
         ${tile("Avg bars held", s.avg_bars ?? "–")}
         ${tile("Open position", s.open_trade ? `${s.open_trade.side} ${fmtPct(s.open_trade.ret_pct, 1)}` : "None")}
       </div>

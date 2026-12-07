@@ -410,6 +410,16 @@ def backtest(r: dict, mode: str = "long", fill: str = "close", fee_pct: float = 
     dd = (equity / peak - 1) * 100 if n else np.array([0.0])
     first_valid = int(np.argmax(~np.isnan(r["trend"]))) if n else 0
     bh = (c[-1] / c[first_valid] - 1) * 100 if n else 0
+    # CAGR over the tested period (from the first bar with a valid signal to the last bar) and
+    # Calmar = CAGR / |max drawdown|. Annualising a period shorter than ~3 months is meaningless
+    # (e.g. 12 days of 1-minute bars), so those report None.
+    years = (float(ts[-1]) - float(ts[first_valid])) / (365.25 * 86400) if n else 0.0
+    max_dd = float(dd.min()) if n else 0.0
+    cagr = calmar = None
+    if years >= 0.25:
+        cagr = ((eq ** (1 / years)) - 1) * 100 if eq > 0 else -100.0
+        calmar = round(cagr / abs(max_dd), 2) if max_dd < 0 else None
+        cagr = round(cagr, 2)
     stats = {
         "trades": len(closed),
         "win_rate": round(len(wins) / len(closed) * 100, 1) if closed else None,
@@ -420,7 +430,10 @@ def backtest(r: dict, mode: str = "long", fill: str = "close", fee_pct: float = 
         "worst": round(float(rets.min()), 2) if closed else None,
         "profit_factor": round(float(wins.sum() / -losses.sum()), 2) if len(losses) and losses.sum() < 0 else None,
         "total_ret": round((eq - 1) * 100, 2),
-        "max_dd": round(float(dd.min()), 2) if n else 0,
+        "max_dd": round(max_dd, 2),
+        "cagr": cagr,
+        "calmar": calmar,
+        "years": round(years, 2),
         "buy_hold": round(float(bh), 2),
         "avg_bars": round(float(np.mean([t["bars"] for t in closed])), 1) if closed else None,
         "open_trade": trades[-1] if trades and trades[-1]["open"] else None,
