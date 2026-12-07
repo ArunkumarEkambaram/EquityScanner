@@ -1,7 +1,8 @@
 // Single-stock page: TradingView-style chart with all Pine overlays, MTF grid, signal history, backtest.
 import { api, $, $$, esc, fmtNum, fmtPct, fmtTime, fmtVol, pctClass, trendPill, sigLabel, STATE, IST,
   toast, toastErr, store, chartPalette, hexA, cssVar, isIntraday } from "./util.js";
-import { bus, go, wsSend } from "./app.js";
+import { bus, go, wsSend, state } from "./app.js";
+import { mountFundCard, fundEnabled } from "./fundamentals.js";
 import { BandSeries } from "./bands.js";
 import { openAddToList } from "./addtolist.js";
 import { createDrawings } from "./drawings.js";
@@ -109,6 +110,14 @@ export async function render(view, symbol, params) {
       <div class="chips" id="h-filter" style="margin-left:auto">${SIG_TYPES.map((t) => `<span class="chip on" data-t="${t}">${t}</span>`).join("")}</div></div>
       <div class="tbl-wrap" style="max-height:420px" id="hist"></div></div>
   </div>
+  <div class="card${fundEnabled(state.status) ? "" : " hidden"}" style="margin-top:14px" id="fund-card">
+    <div class="hd"><h3>Fundamentals</h3><span class="muted small" id="f-sub"></span>
+      <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+        <a class="btn sm hidden" id="f-link" target="_blank" rel="noopener" title="Open this company on Screener.in">Screener.in ↗</a>
+        <button class="btn sm" id="f-refresh" title="Fetch the latest figures from Screener.in">↻ Refresh</button>
+      </div></div>
+    <div class="bd" id="fund"><div class="empty">Loading fundamentals from Screener.in…</div></div>
+  </div>
   <div class="card" style="margin-top:14px">
     <div class="hd"><h3>Backtest</h3><span class="muted small" id="bt-sub"></span>
       <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -163,6 +172,7 @@ export async function render(view, symbol, params) {
   await load(false);
   loadMtf();
   loadBacktest();
+  if (fundEnabled(state.status)) { const c = ctx; mountFundCard($("#fund-card"), symbol.toUpperCase(), () => c.alive && ctx === c); }
 }
 
 // ------------------------------------------------------------------ landing

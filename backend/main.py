@@ -17,6 +17,7 @@ from . import timeframes as T
 from .alerts import Alerts
 from .config import DATA_DIR, STATIC_DIR, settings
 from .demo import DemoProvider, demo_clock_offset
+from .fundamentals import fundamentals
 from .instruments import INDEX_PRESETS, fetch_index, instruments, parse_symbols, watchlists
 from .live import Hub, LiveManager
 from .market_data import MarketData
@@ -91,7 +92,13 @@ async def lifespan(app: FastAPI):
     await apply_mode()
     st.alerts.start()
     st.live.start()
+
+    async def push_fund(sym, entry):
+        await st.hub.broadcast({"type": "fund", "symbol": sym, "entry": entry,
+                                "pending": fundamentals.status()["pending"]})
+    fundamentals.on_result = push_fund
     yield
+    await fundamentals.close()
     await st.live.stop_feed()
     if st.provider:
         await st.provider.close()
@@ -206,6 +213,7 @@ async def status():
         "market_open": T.is_market_open(),
         "clock": clock.now(), "clock_text": T.fmt_ts(clock.now()), "simulated": clock.offset != 0,
         "scan": st.scans.current.snapshot(include_results=False) if st.scans.current else None,
+        "fundamentals": fundamentals.status(),
     }
 
 
@@ -667,6 +675,51 @@ async def telegram_test():
 @app.get("/api/cache")
 async def cache_stats():
     return st.store.stats()
+
+
+# --------------------------------------------------------------------------- fundamentals (Screener.in)
+def _fund_on():
+    if not fundamentals.enabled():
+        raise HTTPException(403, "Fundamentals are switched off in Settings")
+
+
+@app.get("/api/fundamentals/status")
+async def fund_status():
+    return fundamentals.status()
+
+
+@app.get("/api/fundamentals/{symbol}")
+async def fund_one(symbol: str, refresh: bool = False):
+    _fund_on()
+    sym = symbol.strip().upper()
+    entry = await fundamentals.get(sym, refresh=refresh)
+    if "error" in entry and fundamentals.stale(sym):   # keep showing the last good copy
+        return {**fundamentals.stale(sym), "refresh_error": entry["error"]}
+    return entry
+
+
+@app.post("/api/fundamentals")
+async def fund_many(body: dict):
+    """Cached entries now; missing/expired ones are fetched in the background, 1/second,
+    and pushed to the browser as {"type": "fund"} WebSocket messages."""
+    _fund_on()
+    syms = [str(s).strip().upper() for s in (body.get("symbols") or []) if str(s).strip()]
+    if body.get("cached_only"):
+        return {"data": {s: e for s in syms if (e := fundamentals.cached(s) or fundamentals.stale(s))}, "pending": 0}
+    return fundamentals.request(syms)
+
+
+@app.post("/api/fundamentals/stop")
+async def fund_stop():
+    fundamentals.cancel_queue()
+    return fundamentals.status()
+
+
+@app.post("/api/fundamentals/clear")
+async def fund_clear():
+    fundamentals.cancel_queue()
+    fundamentals.clear()
+    return fundamentals.status()
 
 
 @app.post("/api/cache/clear")

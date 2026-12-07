@@ -11,8 +11,8 @@ signals fire.
 
 | Page | What you get |
 |---|---|
-| **Scanner** | Scan *All NSE equities*, an uploaded watchlist, or typed symbols on one or more timeframes (1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 1D, 1W, 1M). Filter by trend (Up / Down / Range), position state (In Entry / In Exit / Flat), EMA 10 vs 20, distance from the SMA, **fresh signals** (Entry / Exit / Close / LB / LS within N bars), **multi-timeframe alignment**, price, day change % and volume. A **Calmar** column backtests the strategy (Long only or Long + Short) on the primary timeframe over its full history, exactly like the chart's backtest. It's sortable, can be filtered with *Min Calmar*, and is shown for 1D, 1W and 1M (intraday history is too short to annualise). Results are shown as a table or an **MTF matrix**, can be exported to CSV or saved as a watchlist, and matches **update live**. Auto-rescan every N minutes. **Pick stocks into your own watchlists** like songs into a playlist: tick rows (Shift-click for a range, or the header box for all), press **＋ Add to watchlist**, and tick one or more lists or create a new one. Each row also has its own **＋** button, and so does the chart page. |
-| **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve, trade list, CAGR and Calmar ratio (CAGR ÷ max drawdown, shown when the backtest covers at least 3 months). Prices tick live. A **watchlist panel** beside the chart (right or left, or hidden) lists any imported watchlist or the last scan's matches with live LTP, change % and the strategy's trend and last signal on the chart's timeframe. Click a stock or press ↑ / ↓ to flip through the list. **Drawing tools** on the left of the chart (see below). |
+| **Scanner** | Scan *All NSE equities*, an uploaded watchlist, or typed symbols on one or more timeframes (1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 1D, 1W, 1M). Filter by trend (Up / Down / Range), position state (In Entry / In Exit / Flat), EMA 10 vs 20, distance from the SMA, **fresh signals** (Entry / Exit / Close / LB / LS within N bars), **multi-timeframe alignment**, price, day change % and volume. A **Calmar** column backtests the strategy (Long only or Long + Short) on the primary timeframe over its full history, exactly like the chart's backtest. It's sortable, can be filtered with *Min Calmar*, and is shown for 1D, 1W and 1M (intraday history is too short to annualise). Press **Fundamentals** to add market cap, P/E, ROCE, debt/equity and promoter holding from Screener.in (see below). Results are shown as a table or an **MTF matrix**, can be exported to CSV or saved as a watchlist, and matches **update live**. Auto-rescan every N minutes. **Pick stocks into your own watchlists** like songs into a playlist: tick rows (Shift-click for a range, or the header box for all), press **＋ Add to watchlist**, and tick one or more lists or create a new one. Each row also has its own **＋** button, and so does the chart page. |
+| **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve, trade list, CAGR and Calmar ratio (CAGR ÷ max drawdown, shown when the backtest covers at least 3 months). Prices tick live. A **watchlist panel** beside the chart (right or left, or hidden) lists any imported watchlist or the last scan's matches with live LTP, change % and the strategy's trend and last signal on the chart's timeframe. Click a stock or press ↑ / ↓ to flip through the list. **Drawing tools** on the left of the chart (see below). A **Fundamentals** card shows the company's figures from Screener.in. |
 | **Watchlists** | Upload a CSV/TXT, paste symbols, or import NIFTY 50/100/200/500 and other indices. Your **TradingView watchlist export** (`NSE:RELIANCE,NSE:TCS,…`) works as-is. Switch any list to **Live** to stream it. **Chart** opens the list in the chart's side panel; a newly imported list is selected there automatically. |
 | **Alerts** | Alerts for **confirmed** signals, sent the moment a candle of an alert timeframe closes: an in-app toast, an optional **browser notification + sound**, and optional **Telegram**. All are off by default except the in-app toast and sound. |
 | **Settings** | Upstox token, strategy inputs, live feed, alerts, rate limits, colour-blind-safe chart palette, cache. |
@@ -118,6 +118,24 @@ The toolbar on the left of the chart has TradingView-style tools:
 * Drawings are saved per stock in `data/drawings.json` and show on every timeframe. The eye button hides them,
   and the bin removes all drawings for that stock.
 
+## Fundamentals (Screener.in)
+
+No login and no AI: the app reads Screener.in's public company page and shows:
+
+* market cap, P/E, P/B, ROCE, ROE, debt/equity (from the latest balance sheet) and dividend yield
+* 3-year sales and profit growth (10Y/5Y/TTM on hover) and the 52-week high/low
+* shareholding (promoters, FIIs, DIIs, public) with the change over the last year, plus promoter pledge
+* Screener's automated pros and cons, and the sector/industry
+
+**Where:** the **Fundamentals** card on the chart page (for the stock you open), and the scanner's
+**Fundamentals** button, which adds *Mkt cap, P/E, ROCE, D/E* and *Promoter* columns to the results
+(sortable, and included in the CSV export).
+
+**How it fetches:** only those stocks, one page per second, and each company is kept for 7 days in
+`data/fundamentals.json` (Settings → Fundamentals; ↻ Refresh on the card fetches it again). Consolidated
+figures are used when the company publishes them, otherwise standalone. Screener.in allows personal,
+non-commercial use only, so the app deliberately never crawls the whole market. Switch it off in Settings.
+
 ## Alerts
 
 *Settings → Alerts* (or the Alerts page):
@@ -141,10 +159,11 @@ backend/
   live.py              Market Data Feed V3 (protobuf WebSocket), tick → candle builder, alert checks
   market_data.py       cache + incremental history + today's candles
   scanner.py           scan jobs and filters
+  fundamentals.py      Screener.in company pages → fundamentals (on demand, cached)
   demo.py              synthetic demo data / simulated market clock
   proto/               Upstox MarketDataFeedV3 protobuf definitions (from the official SDK)
 static/                browser UI (vanilla JS + TradingView Lightweight Charts)
-data/                  created at runtime: settings, cache, watchlists, chart drawings, alert log
+data/                  created at runtime: settings, cache, watchlists, chart drawings, fundamentals, alert log
 tests/                 strategy tests
 ```
 

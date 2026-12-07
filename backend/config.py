@@ -44,6 +44,7 @@ DEFAULTS = {
         "types": ["Entry", "Exit", "Close", "LB", "LS"],
     },
     "backtest": {"fee_pct": 0.05},
+    "fundamentals": {"enabled": True, "cache_days": 7},   # Screener.in, fetched on demand
 }
 
 

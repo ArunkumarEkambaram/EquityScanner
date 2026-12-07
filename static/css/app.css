@@ -321,3 +321,15 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .tok-h { font-size: 13px; margin: 18px 0 6px; display: flex; align-items: center; gap: 8px; }
 .tok-tag { font-size: 11px; font-weight: 600; color: var(--up); background: var(--up-soft); padding: 1px 8px; border-radius: 999px; }
 .range-t { color: var(--range); }
+
+/* fundamentals card */
+.fund-cols { display: grid; grid-template-columns: minmax(220px, 300px) 1fr 1fr; gap: 18px; margin-top: 14px; }
+.fund-cols .fl { margin-top: 0; }
+.fund-list { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
+.fund-list li { margin-bottom: 3px; }
+.tbl.compact td { padding: 4px 8px; }
+#fund.loading { opacity: .6; }
+@media (max-width: 1100px) { .fund-cols { grid-template-columns: 1fr; } }
+.tbl td.fpend { color: var(--text-2); }
+.btn.toggle.on { background: var(--accent-soft, rgba(37,99,235,.12)); border-color: var(--accent, #2563eb); color: var(--accent, #2563eb); }
+.tile .v.sm { font-size: 15px; }

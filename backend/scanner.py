@@ -342,8 +342,13 @@ class ScanJob:
         buf = io.StringIO()
         w = csv.writer(buf)
         tfs = self.f["timeframes"]
+        from .fundamentals import fundamentals
+        fund = {r["symbol"]: (fundamentals.stale(r["symbol"]) or {}).get("data") for r in self.results.values()}
+        with_fund = any(fund.values())
         head = ["Symbol", "Name", "LTP", "Chg%", "Volume", f"Calmar ({tfs[0]})", f"CAGR% ({tfs[0]})",
                 f"Max DD% ({tfs[0]})"]
+        if with_fund:   # only what was already fetched on screen; exporting never fetches
+            head += ["Mkt cap (Cr)", "P/E", "ROCE%", "ROE%", "D/E", "Promoter%"]
         for t in tfs:
             head += [f"{t} Trend", f"{t} State", f"{t} Last signal", f"{t} Bars ago", f"{t} Dist SMA%"]
         w.writerow(head)
@@ -353,6 +358,9 @@ class ScanJob:
             bt = r.get("bt") or {}
             line = [r["symbol"], r.get("name"), r.get("ltp"), r.get("chg_pct"), r.get("vol"),
                     bt.get("calmar"), bt.get("cagr"), bt.get("max_dd")]
+            if with_fund:
+                fd = fund.get(r["symbol"]) or {}
+                line += [fd.get(k) for k in ("mcap", "pe", "roce", "roe", "de", "promoter")]
             for t in tfs:
                 s = r["tfs"].get(t) or {}
                 v = (s.get("live") if self.f["include_forming"] else s.get("conf")) or {}

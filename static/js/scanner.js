@@ -2,6 +2,7 @@
 import { api, $, $$, esc, fmtNum, fmtPct, fmtVol, pctClass, trendPill, sigLabel, STATE, TREND, toast, toastErr, store } from "./util.js";
 import { bus, go, wsSend, state } from "./app.js";
 import { openAddToList } from "./addtolist.js";
+import { FUND, fmtCr, fundEnabled, listenFund, requestFund, stopFund } from "./fundamentals.js";
 
 const TFS = ["1m", "3m", "5m", "10m", "15m", "30m", "1h", "2h", "4h", "1D", "1W", "1M"];
 const SIG = ["Entry", "Exit", "Close", "LB", "LS"];
@@ -26,7 +27,7 @@ function loadFilters() { return { ...DEFAULTS, ...(store("scan-filters") || {}) 
 export async function render(view, arg, params) {
   S = { alive: true, cleanup: [], job: null, results: new Map(), sort: store("scan-sort") || { k: "sig", dir: 1 },
         mode: store("scan-view") || "table", limit: 300, flash: new Set(), polling: false,
-        sel: new Set(), lastSel: null, shownKeys: [] };
+        sel: new Set(), lastSel: null, shownKeys: [], fund: !!store("scan-fund"), fundReq: new Set() };
   const f = loadFilters();
   if (params.list) { f.universe = params.list; }
   let lists = [];
@@ -123,6 +124,8 @@ export async function render(view, arg, params) {
             ${[0, 1, 3, 5, 10, 15, 30, 60].map((m) => `<option value="${m}">${m ? m + " min" : "Off"}</option>`).join("")}
           </select></label>
         <button class="btn sm hidden" id="stop-btn">Stop</button>
+        <span class="small muted hidden" id="fund-stat"></span>
+        <button class="btn sm toggle${fundEnabled(state.status) ? "" : " hidden"}" id="fund-btn" title="Add P/E, ROCE, debt/equity, market cap and promoter holding from Screener.in (fetched for the results only, 1 per second, kept for 7 days)">Fundamentals</button>
         <button class="btn sm" id="csv-btn" disabled>Export CSV</button>
         <button class="btn sm" id="save-btn" disabled>Save as watchlist</button>
       </div>
@@ -138,6 +141,7 @@ export async function render(view, arg, params) {
 
   applyFilters(f);
   wireFilters();
+  setupFund();
   $$("#view-mode button").forEach((b) => b.classList.toggle("on", b.dataset.v === S.mode));
   $("#view-mode").onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -167,7 +171,7 @@ export async function render(view, arg, params) {
     const th = e.target.closest("th.sortable");
     if (th) {
       const k = th.dataset.k;
-      S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : (k === "calmar" ? -1 : 1) };   // Calmar: best first
+      S.sort = { k, dir: S.sort.k === k ? -S.sort.dir : (DESC_FIRST.has(k) ? -1 : 1) };
       store("scan-sort", S.sort);
       drawResults();
       return;
@@ -202,6 +206,70 @@ export async function render(view, arg, params) {
     if (cur && cur.id) attach(cur);
   } catch { /* */ }
   if (params.run) startScan();
+}
+
+// ------------------------------------------------------------------ fundamentals (Screener.in)
+const FCOLS = [["f_mcap", "Mkt cap", "mcap"], ["f_pe", "P/E", "pe"], ["f_roce", "ROCE", "roce"], ["f_de", "D/E", "de"], ["f_prom", "Promoter", "promoter"]];
+const DESC_FIRST = new Set(["calmar", "f_mcap", "f_roce", "f_prom"]);   // first click = highest first
+
+function setupFund() {
+  listenFund();
+  const btn = $("#fund-btn");
+  btn.classList.toggle("on", S.fund);
+  btn.onclick = () => {
+    S.fund = !S.fund;
+    S.fundStopped = false;
+    store("scan-fund", S.fund);
+    btn.classList.toggle("on", S.fund);
+    if (!S.fund) { S.fundReq.clear(); stopFund().catch(() => {}); fundStat(); }
+    drawResults();
+  };
+  const onFund = () => { if (S && S.fund) { fundStat(); scheduleDraw(); } };
+  bus.addEventListener("fund", onFund);
+  S.cleanup.push(() => bus.removeEventListener("fund", onFund));
+}
+
+// ask for fundamentals of every result we don't have yet (the server queues and paces them)
+let fundTimer = null;
+function queueFund(rows) {
+  if (!S.fund || S.fundStopped || fundTimer) return;
+  fundTimer = setTimeout(async () => {
+    fundTimer = null;
+    if (!S || !S.fund) return;
+    const fresh = (sy) => { const e = FUND.get(sy); return e && e.data && Date.now() / 1000 - e.t < 6 * 86400; };
+    const want = rows.map((r) => r.symbol).filter((sy) => !S.fundReq.has(sy) && !fresh(sy)).slice(0, 300);
+    if (!want.length) return;
+    want.forEach((sy) => S.fundReq.add(sy));
+    try { await requestFund(want); } catch (e) { toastErr(e); }
+    fundStat();
+    scheduleDraw();
+  }, 400);
+}
+function fundStat() {
+  const el = $("#fund-stat");
+  if (!el || !S) return;
+  const wait = S.fundStopped ? 0 : [...S.fundReq].filter((sy) => !FUND.has(sy)).length;
+  el.classList.toggle("hidden", !S.fund || !wait);
+  el.innerHTML = wait ? `Fundamentals: ${wait} to fetch (~${Math.ceil(wait * 1.5)} s) · <a href="#" id="fund-stop">stop</a>` : "";
+  const st = $("#fund-stop");
+  if (st) st.onclick = (e) => { e.preventDefault(); stopFund().catch(() => {}); S.fundStopped = true; fundStat(); drawResults(); };
+}
+function fundTd(r, field) {
+  const e = FUND.get(r.symbol);
+  if (!e) {
+    const busy = S.fundReq.has(r.symbol) && !S.fundStopped;
+    return `<td class="num fpend"${busy ? ' title="Fetching from Screener.in…"' : ""}>${busy ? "…" : "–"}</td>`;
+  }
+  if (!e.data) return `<td class="num muted" title="${esc(e.error === "not_found" ? "Not on Screener.in" : e.error)}">–</td>`;
+  const d = e.data, v = d[field];
+  if (v === null || v === undefined) return `<td class="num muted">–</td>`;
+  switch (field) {
+    case "mcap": return `<td class="num">${fmtCr(v)}</td>`;
+    case "roce": return `<td class="num ${v >= 15 ? "up-t" : v < 10 ? "down-t" : ""}">${fmtNum(v, 1)}%</td>`;
+    case "de": return `<td class="num ${v <= 0.5 ? "up-t" : v > 1 ? "down-t" : ""}">${fmtNum(v, 2)}</td>`;
+    case "promoter": return `<td class="num" title="Change over 1 year: ${fmtNum(d.promoter_chg, 2)}${d.pledged ? ` · ${fmtNum(d.pledged, 2)}% pledged` : ""}">${fmtNum(v, 1)}%${d.pledged ? ' <span class="down-t">P</span>' : ""}</td>`;
+    default: return `<td class="num">${fmtNum(v, 1)}</td>`;
+  }
 }
 
 // ------------------------------------------------------------------ filters <-> UI
@@ -277,6 +345,7 @@ async function startScan() {
   try {
     const job = await api("/api/scan", { method: "POST", body: f });
     S.results = new Map();
+    S.fundStopped = false;
     S.limit = 300;
     S.sel.clear(); S.lastSel = null;
     attach(job);
@@ -373,6 +442,11 @@ function sortVal(r, k, f) {
     case "chg": return r.chg_pct ?? -999;
     case "vol": return r.vol ?? -1;
     case "calmar": return r.bt && r.bt.calmar !== null && r.bt.calmar !== undefined ? r.bt.calmar : null;
+    case "f_mcap": case "f_pe": case "f_roce": case "f_de": case "f_prom": {
+      const e = FUND.get(r.symbol), fld = FCOLS.find((c) => c[0] === k)[2];
+      const v = e && e.data ? e.data[fld] : null;
+      return v === null || v === undefined ? null : v;
+    }
     case "dist": return p && p.dist_sma !== undefined && p.dist_sma !== null ? Math.abs(p.dist_sma) : 1e9;
     default: {
       if (k.startsWith("sig")) {
@@ -397,6 +471,7 @@ function drawResults() {
     drawSelBar();
     return;
   }
+  queueFund(rows);
   const { k, dir } = S.sort;
   rows.sort((a, b) => {
     const va = sortVal(a, k, f), vb = sortVal(b, k, f);
@@ -430,7 +505,7 @@ function drawResults() {
     const p = f.timeframes[0];
     html = `<table class="tbl"><thead><tr>${selTh}${th("symbol", "Symbol")}${th("ltp", "LTP", "num")}${th("chg", "Chg%", "num")}${th("vol", "Volume", "num")}
       ${f.timeframes.map((t) => th("sig_" + t, `${t}${t === p && f.timeframes.length > 1 ? " ★" : ""}`)).join("")}
-      ${th("dist", `vs SMA (${p})`, "num")}${calmarTh(f)}</tr></thead><tbody>
+      ${th("dist", `vs SMA (${p})`, "num")}${calmarTh(f)}${S.fund ? FCOLS.map(([key, label]) => th(key, label, "num", "From Screener.in")).join("") : ""}</tr></thead><tbody>
       ${shown.map((r) => {
         const ps = r.tfs[p];
         const isLive = live && live.connected && r.match !== undefined;
@@ -445,7 +520,7 @@ function drawResults() {
               ? ` <span class="forming" title="${s.live.last.type} on the forming candle">${s.live.last.type}?</span>` : "";
             return `<td data-tf="${t}">${trendPill(v.trend)} <span class="small">${STATE[v.state]}</span><br>${sigLabel(v.last, f.include_forming && s.forming)}${fl}</td>`;
           }).join("")}
-          <td class="num ${pctClass(ps && ps.dist_sma)}">${ps && !ps.empty ? fmtPct(ps.dist_sma) : "–"}</td>${calmarTd(r)}</tr>`;
+          <td class="num ${pctClass(ps && ps.dist_sma)}">${ps && !ps.empty ? fmtPct(ps.dist_sma) : "–"}</td>${calmarTd(r)}${S.fund ? FCOLS.map((c) => fundTd(r, c[2])).join("") : ""}</tr>`;
       }).join("")}</tbody></table>`;
   }
   if (rows.length > shown.length) html += `<div class="empty"><button class="btn" id="more-btn">Show more (${rows.length - shown.length} hidden)</button></div>`;

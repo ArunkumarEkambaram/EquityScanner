@@ -10,8 +10,9 @@ export async function render(view) {
   const s = await api("/api/settings");
   const st = await api("/api/status");
   const cache = await api("/api/cache").catch(() => ({ size_mb: 0, series: [] }));
+  const fst = await api("/api/fundamentals/status").catch(() => ({}));
   const lists = await api("/api/lists").catch(() => []);
-  const P = s.strategy, R = s.rate_limits, L = s.live, A = s.alerts, H = s.history;
+  const P = s.strategy, R = s.rate_limits, L = s.live, A = s.alerts, H = s.history, FU = s.fundamentals || {};
   const chipset = (id, all, on) => `<div class="chips" id="${id}">${all.map((x) => `<span class="chip ${on.includes(x) ? "on" : ""}" data-v="${x}">${x}</span>`).join("")}</div>`;
 
   view.innerHTML = `
@@ -117,6 +118,21 @@ export async function render(view) {
         <label class="fl">Series included in "All NSE equities"</label>${chipset("u-series", ["EQ", "BE", "BZ", "SM", "ST"], s.universe_series)}
         <div class="hint">EQ = regular equity. BE/BZ = trade-for-trade. SM/ST = SME platform. Keep the limits slightly below Upstox's (50/s, 500/min, 2,000/30 min).</div>
         <button class="btn primary" id="r-save" style="margin-top:10px">Save</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="hd"><h3>Fundamentals (Screener.in)</h3><span class="muted small">no login, no AI</span></div>
+      <div class="bd">
+        <label class="check"><input type="checkbox" id="fu-on" ${FU.enabled !== false ? "checked" : ""}> Show fundamentals (chart card and the scanner's <b>Fundamentals</b> button)</label>
+        <div class="row3" style="margin-top:8px">
+          <div><label class="fl">Keep fetched data for (days)</label><input type="number" id="fu-days" min="1" max="90" value="${FU.cache_days ?? 7}"></div>
+        </div>
+        <div class="hint">P/E, ROCE, ROE, debt/equity, market cap, growth and shareholding are read from Screener.in's public company pages:
+          only for the stock you open on the chart or the scan results you ask for, one page per second, and kept on your PC in
+          <code>data/fundamentals.json</code>. Screener.in allows personal, non-commercial use only.</div>
+        <div class="kv" style="margin-top:10px"><div class="k">Stored</div><div id="fu-stat">${fst.cached ?? 0} companies${fst.pending ? ` · ${fst.pending} being fetched` : ""}</div></div>
+        <div style="display:flex;gap:8px;margin-top:12px"><button class="btn primary" id="fu-save">Save</button><button class="btn danger" id="fu-clear">Clear fundamentals</button></div>
       </div>
     </div>
 
@@ -253,6 +269,12 @@ export async function render(view) {
   $("#c-reload").onclick = async () => {
     const r = await api("/api/instruments/reload", { method: "POST" }).catch(toastErr);
     if (r) toast(`${r.count} instruments (${esc(r.source)})${r.error ? " · " + esc(r.error) : ""}`, r.error ? "err" : "ok");
+  };
+  $("#fu-save").onclick = () => post({ fundamentals: { enabled: $("#fu-on").checked, cache_days: Math.max(1, Math.min(90, +$("#fu-days").value || 7)) } });
+  $("#fu-clear").onclick = async () => {
+    if (!confirm("Delete all stored fundamentals? They will be fetched again from Screener.in when needed.")) return;
+    const r = await api("/api/fundamentals/clear", { method: "POST" }).catch(toastErr);
+    if (r) { $("#fu-stat").textContent = "0 companies"; toast("Fundamentals cleared", "ok"); }
   };
   $("#c-clear").onclick = async () => {
     if (!confirm("Delete all cached candles? They will be downloaded again.")) return;
