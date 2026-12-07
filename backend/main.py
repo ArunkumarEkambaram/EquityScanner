@@ -532,6 +532,8 @@ async def update_list(lid: str, body: dict):
     before = set(l["keys"])
     if "text" in body:
         keys, missing = parse_symbols(body.get("text") or "")
+    if isinstance(body.get("keys"), list):   # exact contents/order (e.g. undoing a removal)
+        keys = list(dict.fromkeys(instruments.get(k)["key"] for k in body["keys"] if instruments.get(k)))
     if body.get("add"):
         if isinstance(body["add"], str):
             add, missing = parse_symbols(body["add"])
@@ -605,7 +607,8 @@ async def start_board(body: dict):
         keys = list(l["keys"])
     tf = get_tf(body.get("tf") or "15m").code
     live_ok = bool(st.live.feed and st.live.feed.connected)
-    job = st.scans.start_board(keys[:2000], tf, body.get("params"), max_age=60 if live_ok else 300)
+    job = st.scans.start_board(keys[:2000], tf, body.get("params"), max_age=60 if live_ok else 300,
+                               bt_mode="longshort" if body.get("bt_mode") == "longshort" else "long")
     out = job.snapshot(include_results=False)
     out["symbols"] = [{"key": k, "symbol": (instruments.get(k) or {}).get("symbol", k),
                        "name": (instruments.get(k) or {}).get("name", "")} for k in keys[:2000]]

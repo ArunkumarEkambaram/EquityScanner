@@ -78,12 +78,13 @@ def backtest_summary(arr, tf, p: S.Params, htf_arr, mode: str) -> dict:
 
 
 def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int,
-              bt_mode: str | None = None) -> dict:
+              bt_mode: str | None = None, bt_tf: str | None = None) -> dict:
     """Per-TF summaries for one stock from already-built TF arrays (sync, CPU only).
-    bt_mode: also backtest the first (primary) TF for the Calmar column; None skips it."""
+    bt_mode: also backtest one TF for the Calmar column (bt_tf, default the first/primary TF);
+    None skips it."""
     inst = instruments.get(key) or {"symbol": key, "name": ""}
     row = {"key": key, "symbol": inst["symbol"], "name": inst.get("name", ""), "tfs": {}}
-    primary = next(iter(arrays), None)
+    primary = bt_tf or next(iter(arrays), None)
     for code, arr in arrays.items():
         tf = get_tf(code)
         if arr is None or len(arr) == 0:
@@ -111,10 +112,10 @@ def build_row(md, key: str, arrays: dict, htf_arr, p: S.Params, max_bars: int,
 
 
 async def compute_row(md, key: str, tfs: list[str], p: S.Params, max_age: float, max_bars: int,
-                      need_avg20: bool = False, bt_mode: str | None = None) -> dict:
+                      need_avg20: bool = False, bt_mode: str | None = None, bt_tf: str | None = None) -> dict:
     arrays = {code: await md.get_tf(key, code, max_age) for code in tfs}
     htf_arr = None if p.use_current_tf else await md.get_tf(key, p.htf, max_age)
-    row = await asyncio.to_thread(build_row, md, key, arrays, htf_arr, p, max_bars, bt_mode)
+    row = await asyncio.to_thread(build_row, md, key, arrays, htf_arr, p, max_bars, bt_mode, bt_tf)
     if need_avg20 and "avg_vol20" not in row:
         d = await md.get_tf(key, "1D", max_age)
         if len(d):
@@ -123,7 +124,7 @@ async def compute_row(md, key: str, tfs: list[str], p: S.Params, max_age: float,
 
 
 def compute_row_cached(md, key: str, tfs: list[str], p: S.Params, max_bars: int,
-                       bt_mode: str | None = None) -> dict | None:
+                       bt_mode: str | None = None, bt_tf: str | None = None) -> dict | None:
     arrays = {}
     for code in tfs:
         a = md.get_tf_cached(key, code)
@@ -131,7 +132,7 @@ def compute_row_cached(md, key: str, tfs: list[str], p: S.Params, max_bars: int,
             return None
         arrays[code] = a
     htf_arr = None if p.use_current_tf else md.get_tf_cached(key, p.htf)
-    return build_row(md, key, arrays, htf_arr, p, max_bars, bt_mode)
+    return build_row(md, key, arrays, htf_arr, p, max_bars, bt_mode, bt_tf)
 
 
 def prefilter(q: dict | None, f: dict) -> bool:
@@ -243,8 +244,12 @@ class ScanJob:
         self.cancelled = False
         self.version = 0
         self.task: asyncio.Task | None = None
-        # the chart's watchlist panel has no Calmar column, so board jobs skip the backtest
-        self.bt_mode = None if kind == "board" else self.f["bt_mode"]
+        self.bt_mode = self.f["bt_mode"]
+        # Calmar needs >= 3 months of history: the chart's watchlist panel (board job) backtests
+        # 1D when the chart is on an intraday timeframe. The Scanner uses its primary TF.
+        tfs = self.f["timeframes"]
+        self.bt_tf = tfs[0] if kind != "board" or tfs[0] in ("1D", "1W", "1M") else "1D"
+        self.row_tfs = tfs + ([self.bt_tf] if self.bt_tf not in tfs else [])
 
     def keys_for_universe(self) -> list[str]:
         if self.explicit_keys is not None:
@@ -293,8 +298,8 @@ class ScanJob:
                     if self.cancelled:
                         return
                     try:
-                        row = await compute_row(md, k, f["timeframes"], self.params, max_age, max_bars, need_avg20,
-                                                self.bt_mode)
+                        row = await compute_row(md, k, self.row_tfs, self.params, max_age, max_bars, need_avg20,
+                                                self.bt_mode, self.bt_tf)
                         if self.keep_all or passes(row, f):
                             self.results[k] = row
                             self.version += 1
@@ -386,12 +391,14 @@ class ScanManager:
         self.current = job
         return self._launch(job)
 
-    def start_board(self, keys: list[str], tf: str, params: dict | None, max_age: float) -> ScanJob:
+    def start_board(self, keys: list[str], tf: str, params: dict | None, max_age: float,
+                    bt_mode: str = "long") -> ScanJob:
         """Background job for the chart's watchlist panel: every stock, one timeframe, no filters.
         It never replaces the Scanner page's current scan."""
         if self.board and self.board.status in ("running", "queued"):
             self.board.cancelled = True
-        job = ScanJob({"timeframes": [tf], "params": params}, keys=keys, keep_all=True, max_age=max_age, kind="board")
+        job = ScanJob({"timeframes": [tf], "params": params, "bt_mode": bt_mode}, keys=keys, keep_all=True,
+                      max_age=max_age, kind="board")
         self.board = job
         return self._launch(job)
 

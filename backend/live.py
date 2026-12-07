@@ -505,7 +505,7 @@ class LiveManager:
             out = []
             for k in keys:
                 try:
-                    row = compute_row_cached(self.md, k, f["timeframes"], params, max_bars, job.bt_mode)
+                    row = compute_row_cached(self.md, k, job.row_tfs, params, max_bars, job.bt_mode, job.bt_tf)
                     if row:
                         row["match"] = True if job.keep_all else passes(row, f)
                         out.append(row)

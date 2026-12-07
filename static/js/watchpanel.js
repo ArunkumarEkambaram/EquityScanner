@@ -1,10 +1,12 @@
 // Watchlist side panel on the chart page (TradingView-style): pick a watchlist (or the last scan's
 // matches), see LTP / change % / the strategy's signal on the chart timeframe, click or ↑/↓ to switch charts.
-import { api, $, esc, fmtNum, fmtPct, pctClass, store, toastErr } from "./util.js";
+import { api, $, esc, fmtNum, fmtPct, pctClass, store, toast, toastErr } from "./util.js";
 import { bus, go, wsSend } from "./app.js";
 
 const REFRESH_MS = 60000;
 const SCAN_SRC = "__scan";
+const btMode = () => (store("bt-mode") === "longshort" ? "longshort" : "long");   // the chart's backtest toggle
+const btTf = (tf) => (["1D", "1W", "1M"].includes(tf) ? tf : "1D");             // Calmar needs >= 3 months
 
 // Survives chart re-renders (each symbol change rebuilds the page).
 const cache = {
@@ -54,7 +56,9 @@ export async function mountPanel(el, opts) {
     </div>
     <div class="wl-cols">
       <span data-s="symbol">Symbol</span><span data-s="ltp" class="num">LTP</span>
-      <span data-s="chg" class="num">Chg%</span><span data-s="sig" title="Strategy on the chart timeframe">${esc(P.tf || "")}</span>
+      <span data-s="chg" class="num">Chg%</span>
+      <span data-s="calmar" class="num" title="Calmar ratio (CAGR ÷ max drawdown) of the ${btMode() === "longshort" ? "Long + Short" : "Long only"} backtest on ${btTf(P.tf)}, as in the chart's Backtest. Higher is better.">Calmar</span>
+      <span data-s="sig" title="Strategy on the chart timeframe">${esc(P.tf || "")}</span>
     </div>
     <div class="wl-body" id="wl-body"><div class="empty small">Loading…</div></div>`;
 
@@ -68,7 +72,7 @@ export async function mountPanel(el, opts) {
     const p = panelPrefs();
     if (p.sort === s.dataset.s) {
       if (p.dir === 1) p.dir = -1; else { p.sort = "list"; p.dir = 1; }   // asc → desc → list order
-    } else { p.sort = s.dataset.s; p.dir = s.dataset.s === "symbol" ? 1 : -1; }
+    } else { p.sort = s.dataset.s; p.dir = s.dataset.s === "symbol" ? 1 : -1; }   // numbers: highest first
     savePrefs(p);
     drawRows();
   };
@@ -78,6 +82,8 @@ export async function mountPanel(el, opts) {
     loadBoard(true);
   };
   $("#wl-body", el).onclick = (e) => {
+    const x = e.target.closest(".wl-x");
+    if (x) { e.stopPropagation(); removeSymbol(x.closest(".wl-row").dataset.key); return; }
     const r = e.target.closest(".wl-row");
     if (r) openSymbol(r.dataset.sym);
   };
@@ -106,7 +112,7 @@ export async function mountPanel(el, opts) {
     const cur = currentSrc();
     await fillSources();
     if (!P || !P.alive) return;
-    if (e.detail && e.detail.id === cur) loadBoard(false);   // the list on screen changed
+    if (e.detail && e.detail.id === cur && !e.detail.panel) loadBoard(false);   // the list on screen changed elsewhere
   };
   bus.addEventListener("ticks", onTicks);
   bus.addEventListener("rows", onRows);
@@ -119,7 +125,7 @@ export async function mountPanel(el, opts) {
 
   await fillSources();
   if (!P || !P.alive) return;
-  const pkey = JSON.stringify(P.params || null);
+  const pkey = JSON.stringify([P.params || null, btMode()]);
   const same = cache.src === currentSrc() && cache.tf === P.tf && cache.pkey === pkey;
   if (same && cache.symbols.length) {
     drawRows(true);
@@ -160,19 +166,20 @@ async function loadBoard(showSpinner) {
   const src = currentSrc();
   if (!src) return;
   const tf = P.tf || "15m";
-  const pkey = JSON.stringify(P.params || null);
+  const pkey = JSON.stringify([P.params || null, btMode()]);
   if (src !== SCAN_SRC && !(P.lists || []).length) { drawEmpty(); return; }
   cache.loading = true;
   if (showSpinner && !cache.symbols.length) $("#wl-body", P.el).innerHTML = `<div class="empty small">Loading…</div>`;
   try {
-    const r = await api("/api/board", { method: "POST", body: { source: src, tf, params: P.params || null } });
+    const r = await api("/api/board", { method: "POST", body: { source: src, tf, params: P.params || null, bt_mode: btMode() } });
     if (src !== cache.src || tf !== cache.tf || pkey !== cache.pkey) {
       // different list / timeframe / inputs: keep only quotes, drop signal states
       const old = cache.rows;
       cache.rows = new Map();
       for (const s of r.symbols) {
         const o = old.get(s.key);
-        if (o) cache.rows.set(s.key, { key: o.key, symbol: o.symbol, name: o.name, ltp: o.ltp, chg_pct: o.chg_pct, prev_close: o.prev_close, tfs: {} });
+        if (o) cache.rows.set(s.key, { key: o.key, symbol: o.symbol, name: o.name, ltp: o.ltp, chg_pct: o.chg_pct, prev_close: o.prev_close, tfs: {},
+                                       bt: o.bt && o.bt.mode === btMode() && o.bt.tf === btTf(tf) ? o.bt : undefined });
       }
     }
     Object.assign(cache, { src, tf, pkey, symbols: r.symbols, jobId: r.id, version: -1, loadedAt: Date.now() });
@@ -235,10 +242,50 @@ function sigCell(r) {
   return `<span title="${stTitle}${last ? ` · last ${last.type} ${last.ago} bars ago` : ""}">${arrow}${sig}</span>`;
 }
 
+function calmarCell(r) {
+  const b = r.bt;
+  if (!b) return `<span class="num muted">·</span>`;
+  if (b.calmar === null || b.calmar === undefined) {
+    const why = b.cagr === null || b.cagr === undefined ? `Not enough ${b.tf} history for a Calmar ratio` : "No drawdown, so the ratio is undefined";
+    return `<span class="num muted" title="${esc(why)}">–</span>`;
+  }
+  const tip = `${b.tf} · ${b.mode === "longshort" ? "Long + Short" : "Long only"} · ${fmtNum(b.years, 1)} years: CAGR ${fmtPct(b.cagr)} ÷ max drawdown ${fmtNum(Math.abs(b.max_dd))}% · net ${fmtPct(b.total_ret)} · ${b.trades} trades`;
+  return `<span class="num mono ${pctClass(b.calmar)}" title="${esc(tip)}">${fmtNum(b.calmar, 2)}</span>`;
+}
+
+// Remove a stock from the watchlist on screen (Undo puts it back where it was).
+async function removeSymbol(key) {
+  const lid = currentSrc();
+  if (!key || !lid || lid === SCAN_SRC) return;
+  const before = cache.symbols.map((s) => s.key);
+  const item = cache.symbols.find((s) => s.key === key);
+  try {
+    await api(`/api/lists/${encodeURIComponent(lid)}`, { method: "PUT", body: { remove: [key] } });
+  } catch (e) { toastErr(e); return; }
+  cache.symbols = cache.symbols.filter((s) => s.key !== key);
+  subscribe();
+  drawRows();
+  bus.dispatchEvent(new CustomEvent("lists-changed", { detail: { id: lid, panel: true } }));
+  const name = (P.lists || []).find((l) => l.id === lid)?.name || "the watchlist";
+  toast(`<b>Removed ${esc(item ? item.symbol : key)}</b>from ${esc(name)} · click here to undo`, "ok", 6000, async () => {
+    try {
+      await api(`/api/lists/${encodeURIComponent(lid)}`, { method: "PUT", body: { keys: before } });
+      if (P && P.alive && currentSrc() === lid && item) {
+        const order = new Map(before.map((k, i) => [k, i]));
+        cache.symbols = [...cache.symbols.filter((s) => s.key !== key), item].sort((a, b) => (order.get(a.key) ?? 1e9) - (order.get(b.key) ?? 1e9));
+        subscribe();
+        drawRows();
+      }
+      bus.dispatchEvent(new CustomEvent("lists-changed", { detail: { id: lid, panel: true } }));
+    } catch (e) { toastErr(e); }
+  });
+}
+
 function sortKey(r, k) {
   if (k === "symbol") return r.symbol;
   if (k === "ltp") return r.ltp ?? -Infinity;
   if (k === "chg") return r.chg_pct ?? -Infinity;
+  if (k === "calmar") return r.bt && r.bt.calmar != null ? r.bt.calmar : -Infinity;
   if (k === "sig") {
     const v = (r.tfs && r.tfs[cache.tf] && r.tfs[cache.tf].conf) || {};
     // trend first, then freshest signal
@@ -281,12 +328,15 @@ function drawRows(restoreScroll) {
   const cur = (P.symbol || "").toUpperCase();
   const list = visibleRows();
   const prevTop = body.scrollTop;
+  const canRemove = currentSrc() !== SCAN_SRC;
   body.innerHTML = list.length ? list.map((r) => `
     <div class="wl-row${r.symbol === cur ? " cur" : ""}" data-sym="${esc(r.symbol)}" data-key="${esc(r.key)}" title="${esc(r.name || "")}">
       <span class="s">${esc(r.symbol)}</span>
       <span class="num mono" data-f="ltp">${r.ltp != null ? fmtNum(r.ltp) : "–"}</span>
       <span class="num mono ${pctClass(r.chg_pct)}" data-f="chg">${r.chg_pct != null ? fmtPct(r.chg_pct) : "–"}</span>
+      ${calmarCell(r)}
       <span class="g">${sigCell(r)}</span>
+      ${canRemove ? `<button class="wl-x" title="Remove ${esc(r.symbol)} from this watchlist">×</button>` : ""}
     </div>`).join("") : `<div class="empty small">No match for “${esc(P.filter)}”.</div>`;
   if (restoreScroll) {
     body.scrollTop = cache.scroll;

@@ -458,6 +458,7 @@ function setupBacktestControls() {
       store(key, b.dataset.v);
       $$("button", el).forEach((x) => x.classList.toggle("on", x === b));
       loadBacktest();
+      if (key === "bt-mode") refreshPanel();   // the watchlist panel's Calmar follows this toggle
     };
   };
   seg("#bt-mode", "bt-mode", "btMode");

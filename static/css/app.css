@@ -230,8 +230,8 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 }
 
 /* ---------- chart page: watchlist side panel */
-.chart-layout { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
-.chart-layout.side-left { grid-template-columns: 360px minmax(0, 1fr); }
+.chart-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 14px; align-items: start; }
+.chart-layout.side-left { grid-template-columns: 380px minmax(0, 1fr); }
 .chart-layout.side-left .wl-panel { order: -1; }
 .chart-layout.wl-off { grid-template-columns: minmax(0, 1fr); }
 .chart-layout.wl-off .wl-panel { display: none; }
@@ -243,7 +243,12 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .wl-sub { display: flex; gap: 8px; align-items: center; padding: 0 8px 6px; }
 .wl-sub input { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .wl-sub .muted { white-space: nowrap; }
-.wl-cols, .wl-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 62px 86px; gap: 6px; align-items: center; padding: 0 10px; }
+.wl-cols, .wl-row { display: grid; grid-template-columns: minmax(0, 1fr) 64px 54px 42px 74px; gap: 4px; align-items: center; padding: 0 10px; }
+.wl-row { position: relative; }
+.wl-x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; border: 1px solid var(--border);
+        border-radius: 4px; background: var(--surface); color: var(--text-2); font-size: 14px; line-height: 1; cursor: pointer; display: none; }
+.wl-row:hover .wl-x { display: block; }
+.wl-x:hover { color: #c62828; border-color: #c62828; }
 .wl-cols { font-size: 11px; font-weight: 600; color: var(--text-2); background: var(--surface-2); border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border); padding-top: 5px; padding-bottom: 5px; user-select: none; }
 .wl-cols span { cursor: pointer; white-space: nowrap; overflow: hidden; }
