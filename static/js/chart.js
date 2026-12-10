@@ -15,7 +15,19 @@ const SIG_TYPES = ["Entry", "Exit", "Close", "LB", "LS"];
 let ctx = null; // page context
 
 function opts() {
-  return { barColor: true, emaFill: true, channel: false, signals: true, volume: true, ...(store("chart-opts") || {}) };
+  return { barColor: true, emaFill: true, channel: false, signals: true, volume: true, sma2: true, sma2Len: 400, ...(store("chart-opts") || {}) };
+}
+// Extra long SMA overlay: violet, a colour the strategy palettes (orange/green/red, blue/pink) never use.
+function sma2Color() { return document.documentElement.dataset.theme === "dark" ? "#b388ff" : "#7b1fa2"; }
+function smaOf(arr, len) {
+  const out = new Array(arr.length).fill(null);
+  let sum = 0;
+  for (let i = 0; i < arr.length; i++) {
+    sum += arr[i];
+    if (i >= len) sum -= arr[i - len];
+    if (i >= len - 1) out[i] = sum / len;
+  }
+  return out;
 }
 function chartParams() { return store("chart-params") || null; }
 
@@ -94,8 +106,8 @@ export async function render(view, symbol, params) {
     <div class="tfbar" id="c-tfs">${TFS.map((t) => `<button data-tf="${t}" class="${t === tf ? "on" : ""}">${t}</button>`).join("")}</div>
     <div style="margin-left:auto;display:flex;gap:6px;align-items:center;position:relative">
       <div class="chips" id="c-opts">
-        ${[["barColor", "Bar colours"], ["emaFill", "EMA fill"], ["channel", "Channel"], ["signals", "Signals"], ["volume", "Volume"]]
-          .map(([k, l]) => `<span class="chip ${o[k] ? "on" : ""}" data-k="${k}">${l}</span>`).join("")}
+        ${[["barColor", "Bar colours"], ["emaFill", "EMA fill"], ["channel", "Channel"], ["signals", "Signals"], ["volume", "Volume"], ["sma2", `SMA ${o.sma2Len}`]]
+          .map(([k, l]) => `<span class="chip ${o[k] ? "on" : ""}" data-k="${k}"${k === "sma2" ? ' id="c-sma2-chip"' : ""}>${l}</span>`).join("")}
       </div>
       <button class="btn sm" id="c-add" title="Add ${esc(symbol.toUpperCase())} to a watchlist">＋ Watchlist</button>
       <button class="btn sm" id="c-params-btn" title="Strategy inputs">⚙ Inputs</button>
@@ -207,6 +219,8 @@ function setupParams() {
       <label class="check" style="margin-top:10px"><input type="checkbox" id="p-use_current_tf" ${p.use_current_tf !== false ? "checked" : ""}> Use current time (SMA on chart timeframe)</label>
       <label class="fl">…otherwise SMA timeframe</label>
       <select id="p-htf">${TFS.map((x) => `<option ${x === (p.htf || "1D") ? "selected" : ""}>${x}</option>`).join("")}</select>
+      <div style="font-weight:600;margin:12px 0 6px">Extra SMA <span class="muted small">(overlay only, not used by the strategy)</span></div>
+      <div class="row2"><div><label class="fl">Length</label><input type="number" min="1" id="p-sma2_len" value="${opts().sma2Len}"></div></div>
       <div style="display:flex;gap:8px;margin-top:12px">
         <button class="btn primary sm" id="p-apply">Apply</button>
         <button class="btn sm" id="p-reset">Reset to Settings defaults</button>
@@ -217,14 +231,22 @@ function setupParams() {
         range_len: +$("#p-range_len").value, src: $("#p-src").value, use_current_tf: $("#p-use_current_tf").checked, htf: $("#p-htf").value,
       };
       store("chart-params", np);
+      saveSma2Len();
       pop.classList.add("hidden");
       load(false); loadMtf(); loadBacktest(); refreshPanel();
     };
     $("#p-reset").onclick = () => {
       localStorage.removeItem("es-chart-params");
+      saveSma2Len(400);
       pop.classList.add("hidden");
       load(false); loadMtf(); loadBacktest(); refreshPanel();
     };
+  };
+  const saveSma2Len = (v) => {
+    const len = Math.max(1, Math.round(v ?? +$("#p-sma2_len").value) || 400);
+    store("chart-opts", { ...opts(), sma2Len: len });
+    const chip = $("#c-sma2-chip");
+    if (chip) chip.textContent = `SMA ${len}`;
   };
   $("#c-params-btn").onclick = () => { fill(); pop.classList.toggle("hidden"); };
 }
@@ -266,6 +288,7 @@ function createChart() {
   ctx.s.f1 = line(1);
   ctx.s.f2 = line(2);
   ctx.s.sma = line(3);
+  ctx.s.sma2 = line(2);
   chart.subscribeCrosshairMove((p) => legend(p && p.time !== undefined ? ctx.idx.get(p.time) : null));
   const c = ctx;
   ctx.draw = createDrawings({ chart, series: ctx.s.candle, box: $(".chart-box"), el, bar: $("#draw-bar"), selBar: $("#draw-sel"),
@@ -332,6 +355,9 @@ function draw(keepRange) {
   ctx.s.f1.setData(lineData(d.f1, d.fc));
   ctx.s.f2.setData(lineData(d.f2, d.fc));
   ctx.s.sma.setData(lineData(d.tr, d.tc));
+  ctx.sma2 = o.sma2 ? smaOf(d.c, o.sma2Len) : null;
+  ctx.s.sma2.applyOptions({ color: sma2Color() });
+  ctx.s.sma2.setData(ctx.sma2 ? T.map((t, i) => (ctx.sma2[i] === null ? { time: t } : { time: t, value: ctx.sma2[i] })) : []);
   ctx.s.top.setData(o.channel ? lineData(d.top, d.tc) : []);
   ctx.s.bot.setData(o.channel ? lineData(d.bot, d.tc) : []);
   ctx.s.emaBand.setData(o.emaFill ? T.map((t, i) => (d.f1[i] === null || d.f2[i] === null ? { time: t }
@@ -380,6 +406,7 @@ function legend(i) {
     <div class="mono"><span><i class="sw" style="background:${pal[d.fc[i]]}"></i>EMA ${p.ema_fast1} ${fmtNum(d.f1[i])}</span>
       <span><i class="sw" style="background:${pal[d.fc[i]]};height:4px"></i>EMA ${p.ema_fast2} ${fmtNum(d.f2[i])}</span>
       <span><i class="sw" style="background:${pal[d.tc[i]]};height:5px"></i>SMA ${p.sma_len}${p.use_current_tf ? "" : " (" + p.htf + ")"} ${fmtNum(d.tr[i])}</span>
+      ${ctx.sma2 ? `<span><i class="sw" style="background:${sma2Color()};height:4px"></i>SMA ${opts().sma2Len} ${ctx.sma2[i] === null ? "–" : fmtNum(ctx.sma2[i])}</span>` : ""}
       <span>${dir} · ${STATE[d.cond[i]]}</span></div>`;
 }
 
