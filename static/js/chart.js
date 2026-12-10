@@ -15,7 +15,28 @@ const SIG_TYPES = ["Entry", "Exit", "Close", "LB", "LS"];
 let ctx = null; // page context
 
 function opts() {
-  return { barColor: true, emaFill: true, channel: false, signals: true, volume: true, sma2: true, sma2Len: 400, ...(store("chart-opts") || {}) };
+  return { barColor: true, emaFill: true, channel: false, signals: true, volume: true, ...(store("chart-opts") || {}),
+           sma2: sma2Cfg.sma2 !== false, sma2Len: sma2Cfg.sma2_len || 400 };
+}
+// The extra SMA lives in Settings (data/settings.json → "chart"), so every browser shares it.
+let sma2Cfg = { sma2: true, sma2_len: 400 };
+async function loadSma2Cfg() {
+  try {
+    const s = await api("/api/settings");
+    if (s.chart) sma2Cfg = { ...sma2Cfg, ...s.chart };
+  } catch (e) { /* keep defaults */ }
+}
+async function saveSma2Cfg(patch) {
+  sma2Cfg = { ...sma2Cfg, ...patch };
+  syncSma2Chip();
+  draw(true);
+  try { await api("/api/settings", { method: "POST", body: { chart: sma2Cfg } }); } catch (e) { toastErr(e); }
+}
+function syncSma2Chip() {
+  const chip = $("#c-sma2-chip");
+  if (!chip) return;
+  chip.textContent = `SMA ${opts().sma2Len}`;
+  chip.classList.toggle("on", opts().sma2);
 }
 // Extra long SMA overlay: violet, a colour the strategy palettes (orange/green/red, blue/pink) never use.
 function sma2Color() { return document.documentElement.dataset.theme === "dark" ? "#b388ff" : "#7b1fa2"; }
@@ -93,6 +114,7 @@ export async function render(view, symbol, params) {
   localStorage.setItem("es-last-tf", tf);
   const recent = (store("recent") || []).filter((s) => s !== symbol.toUpperCase());
   store("recent", [symbol.toUpperCase(), ...recent].slice(0, 12));
+  await loadSma2Cfg();
 
   ctx = { symbol, tf, alive: true, cleanup: [], data: null, idx: new Map(), btMode: store("bt-mode") || "long",
           btFill: store("bt-fill") || "close", histFilter: new Set(SIG_TYPES) };
@@ -151,7 +173,9 @@ export async function render(view, symbol, params) {
     const c = e.target.closest(".chip");
     if (!c) return;
     const cur = opts();
+    if (c.dataset.k === "sma2") { saveSma2Cfg({ sma2: !cur.sma2 }); return; }
     cur[c.dataset.k] = !cur[c.dataset.k];
+    delete cur.sma2; delete cur.sma2Len;
     store("chart-opts", cur);
     c.classList.toggle("on", cur[c.dataset.k]);
     draw(false);
@@ -219,7 +243,7 @@ function setupParams() {
       <label class="check" style="margin-top:10px"><input type="checkbox" id="p-use_current_tf" ${p.use_current_tf !== false ? "checked" : ""}> Use current time (SMA on chart timeframe)</label>
       <label class="fl">…otherwise SMA timeframe</label>
       <select id="p-htf">${TFS.map((x) => `<option ${x === (p.htf || "1D") ? "selected" : ""}>${x}</option>`).join("")}</select>
-      <div style="font-weight:600;margin:12px 0 6px">Extra SMA <span class="muted small">(overlay only, not used by the strategy)</span></div>
+      <div style="font-weight:600;margin:12px 0 6px">Extra SMA <span class="muted small">(overlay only; saved to Settings)</span></div>
       <div class="row2"><div><label class="fl">Length</label><input type="number" min="1" id="p-sma2_len" value="${opts().sma2Len}"></div></div>
       <div style="display:flex;gap:8px;margin-top:12px">
         <button class="btn primary sm" id="p-apply">Apply</button>
@@ -237,16 +261,13 @@ function setupParams() {
     };
     $("#p-reset").onclick = () => {
       localStorage.removeItem("es-chart-params");
-      saveSma2Len(400);
       pop.classList.add("hidden");
       load(false); loadMtf(); loadBacktest(); refreshPanel();
     };
   };
-  const saveSma2Len = (v) => {
-    const len = Math.max(1, Math.round(v ?? +$("#p-sma2_len").value) || 400);
-    store("chart-opts", { ...opts(), sma2Len: len });
-    const chip = $("#c-sma2-chip");
-    if (chip) chip.textContent = `SMA ${len}`;
+  const saveSma2Len = () => {
+    const len = Math.max(1, Math.round(+$("#p-sma2_len").value) || 400);
+    if (len !== opts().sma2Len) saveSma2Cfg({ sma2_len: len });
   };
   $("#c-params-btn").onclick = () => { fill(); pop.classList.toggle("hidden"); };
 }

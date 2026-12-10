@@ -12,6 +12,7 @@ export async function render(view) {
   const cache = await api("/api/cache").catch(() => ({ size_mb: 0, series: [] }));
   const fst = await api("/api/fundamentals/status").catch(() => ({}));
   const lists = await api("/api/lists").catch(() => []);
+  const CH = s.chart || { sma2: true, sma2_len: 400 };
   const P = s.strategy, R = s.rate_limits, L = s.live, A = s.alerts, H = s.history, FU = s.fundamentals || {};
   const chipset = (id, all, on) => `<div class="chips" id="${id}">${all.map((x) => `<span class="chip ${on.includes(x) ? "on" : ""}" data-v="${x}">${x}</span>`).join("")}</div>`;
 
@@ -142,6 +143,13 @@ export async function render(view) {
         <label class="fl">Chart colours</label>
         <div class="seg" id="d-pal"><button data-v="script">Script colours (TradingView)</button><button data-v="cvd">Colour-blind safe</button></div>
         <div class="hint">The script's dark green/dark red are hard to tell apart with red-green colour blindness; the alternative uses blue/magenta/amber.</div>
+        <label class="fl" style="margin-top:14px">Extra SMA on the chart</label>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <label class="check"><input type="checkbox" id="ch-sma2" ${CH.sma2 !== false ? "checked" : ""}> Show</label>
+          <label class="small muted">Length <input type="number" min="1" id="ch-sma2-len" value="${CH.sma2_len || 400}" style="width:80px"></label>
+          <button class="btn sm" id="ch-save">Save</button>
+        </div>
+        <div class="hint">A violet 2 px simple moving average of the close on the chart's timeframe. Drawn only: signals, scans, alerts and backtests don't use it.</div>
         <div class="kv" style="margin-top:14px">
           <div class="k">Cache size</div><div>${cache.size_mb} MB · ${cache.series.map((x) => `${x.mode}/${x.base}: ${x.count}`).join(", ") || "empty"}</div>
           <div class="k">Instruments</div><div>${st.instruments.count} NSE (${st.instruments.universe} in universe) · source ${esc(st.instruments.source)}${st.instruments.error ? ` · <span class="down-t">${esc(st.instruments.error)}</span>` : ""}</div>
@@ -237,6 +245,8 @@ export async function render(view) {
   $("#p-save").onclick = () => post({ strategy: {
     ema_fast1: +$("#p-ema_fast1").value, ema_fast2: +$("#p-ema_fast2").value, sma_len: +$("#p-sma_len").value,
     range_len: +$("#p-range_len").value, src: $("#p-src").value, htf: $("#p-htf").value, use_current_tf: $("#p-use_current_tf").checked } }, "Strategy saved");
+  $("#ch-save").onclick = () => post({ chart: {
+    sma2: $("#ch-sma2").checked, sma2_len: Math.max(1, Math.round(+$("#ch-sma2-len").value) || 400) } }, "Chart overlay saved");
   $("#l-save").onclick = () => post({ live: {
     enabled: $("#l-enabled").checked, mode: $("#l-mode").value, max_instruments: +$("#l-max").value,
     include_scan_hits: $("#l-hits").checked, row_refresh_sec: +$("#l-refresh").value,

@@ -44,6 +44,7 @@ DEFAULTS = {
         "types": ["Entry", "Exit", "Close", "LB", "LS"],
     },
     "backtest": {"fee_pct": 0.05},
+    "chart": {"sma2": True, "sma2_len": 400},   # extra SMA overlay on the chart (drawn only)
     "fundamentals": {"enabled": True, "cache_days": 7},   # Screener.in, fetched on demand
 }
 
