@@ -85,7 +85,11 @@ tests/test_strategy.py, tests/test_price_alerts.py
 - **Fundamentals (Screener.in):** the terms allow personal, non-commercial viewing only, so fetch
   **only on demand** (the open chart symbol, the scan results or the panel list when the user turns
   on those columns), at ≤ 1 page/second, cached 7 days in `data/fundamentals.json`. Never add
-  whole-market crawling. Use consolidated figures, falling back to standalone. `bs4` is imported
+  whole-market crawling. Use consolidated figures, falling back to standalone. `parse()` also derives
+  EPS (last P&L column, TTM when present), `profit_yoy` (latest FY net profit vs the year before), `roce_prev`
+  (ratios table, second-last year; banks have none), `peg` (P/E ÷ 3Y compounded profit growth, only if > 0) and
+  `pledged` (only from Screener's Cons text). Bump `PARSE_VERSION` when adding fields: older cache entries are
+  then treated as stale and refetched. `bs4` is imported
   under a guard so the app still starts without it. Results are pushed as `{"type": "fund"}` WS messages.
 - **Extra SMA overlay (chart only):** a violet (`#7b1fa2` light / `#b388ff` dark), 2 px SMA of the close on
   the chart TF, default length 400. It's computed client-side in `chart.js` (`smaOf`) and is **not** part of

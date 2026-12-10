@@ -1,6 +1,6 @@
 // Fundamentals from Screener.in (fetched by the server on demand, cached on the PC).
 // Used by the chart page (card) and the scanner (columns).
-import { api, $, esc, fmtNum, fmtPct, fmtTime, toastErr } from "./util.js";
+import { api, $, esc, fmtNum, fmtPct, fmtTime, pctClass, toastErr } from "./util.js";
 import { bus } from "./app.js";
 
 // symbol -> {t, data} | {t, error}; shared across pages for this browser session
@@ -83,15 +83,19 @@ function fundHtml(d) {
     <div class="tiles">
       ${tile("Market cap", fmtCr(d.mcap))}
       ${tile("P/E", val(d.pe), "", "Price ÷ earnings per share (trailing 12 months)")}
+      ${tile("EPS", d.eps === null || d.eps === undefined ? "–" : "₹" + fmtNum(d.eps, 2), d.eps < 0 ? "down-t" : "", `Earnings per share, ${d.eps_ttm ? "trailing 12 months" : "latest financial year"}`)}
+      ${tile("PEG ratio", val(d.peg, 2), good(d.peg, 1, 2, false), "P/E ÷ 3-year compounded profit growth. Below 1 is usually considered cheap for the growth; not shown when growth is zero or negative.")}
       ${tile("P/B", val(d.pb, 2), "", `Price ÷ book value (₹${val(d.book_value, 0)})`)}
       ${tile("ROCE", val(d.roce, 1, "%"), good(d.roce, 15, 10), "Return on capital employed. Above 15% is usually good.")}
+      ${tile("ROCE prev yr", val(d.roce_prev, 1, "%"), good(d.roce_prev, 15, 10), d.roce_prev_year ? `ROCE in ${d.roce_prev_year}` : "Previous financial year's ROCE (Screener doesn't show ROCE for banks)")}
       ${tile("ROE", val(d.roe, 1, "%"), good(d.roe, 15, 10), "Return on equity. Above 15% is usually good.")}
       ${tile("Debt / equity", val(d.de, 2), good(d.de, 0.5, 1, false), "Borrowings ÷ (equity capital + reserves), latest balance sheet. Not meaningful for banks.")}
       ${tile("Dividend yield", val(d.div_yield, 2, "%"))}
       ${tile("Sales growth 3Y", g.sales ? fmtPct(g.sales["3 Years"], 0) : "–", g.sales ? good(g.sales["3 Years"], 12, 5) : "", g.sales ? `Compounded: 10Y ${val(g.sales["10 Years"], 0, "%")} · 5Y ${val(g.sales["5 Years"], 0, "%")} · TTM ${val(g.sales.TTM, 0, "%")}` : "")}
+      ${tile("Profit growth", d.profit_yoy === null || d.profit_yoy === undefined ? "–" : fmtPct(d.profit_yoy, 1), pctClass(d.profit_yoy), `Net profit, ${d.profit_year || "latest year"} vs the year before${d.profit_g_ttm !== null && d.profit_g_ttm !== undefined ? ` · TTM ${val(d.profit_g_ttm, 0, "%")}` : ""}`)}
       ${tile("Profit growth 3Y", g.profit ? fmtPct(g.profit["3 Years"], 0) : "–", g.profit ? good(g.profit["3 Years"], 12, 5) : "", g.profit ? `Compounded: 10Y ${val(g.profit["10 Years"], 0, "%")} · 5Y ${val(g.profit["5 Years"], 0, "%")} · TTM ${val(g.profit.TTM, 0, "%")}` : "")}
       ${tile("Promoter holding", d.promoter === null || d.promoter === undefined ? "–" : val(d.promoter, 2, "%") + chg(d.promoter_chg), "", "Latest quarter; small number = change over the last 4 quarters")}
-      ${d.pledged ? tile("Promoter pledge", val(d.pledged, 2, "%"), d.pledged > 10 ? "down-t" : "", "Share of promoter holding pledged") : ""}
+      ${tile("Pledged %", d.pledged ? val(d.pledged, 2, "%") : '<span class="muted small">None reported</span>', d.pledged > 10 ? "down-t" : "", "Share of promoter holding pledged. Screener.in's public pages only report it (in Cons) when promoters have pledged shares.")}
       ${tile("52W high / low", d.high52 ? `${fmtNum(d.high52, 0)} / ${fmtNum(d.low52, 0)}` : "–", "sm", fromHigh !== null ? `Screener price ₹${fmtNum(d.price, 0)} is ${fmtNum(Math.abs(fromHigh), 1)}% below the 52-week high` : "")}
     </div>
     <div class="fund-cols">

@@ -37,6 +37,7 @@ MIN_INTERVAL = 1.0        # seconds between page requests
 NOT_FOUND_TTL = 86400     # retry symbols Screener doesn't know after a day
 ERROR_TTL = 600           # retry other failures after 10 minutes
 MAX_BATCH = 300
+PARSE_VERSION = 2         # bump when parse() gains fields: older cached entries are refetched
 
 
 class NotFound(Exception):
@@ -66,10 +67,12 @@ def _has_data(soup) -> bool:
     return bool(top and any(s.get_text(strip=True) for s in top.select("span.number")))
 
 
-def _yearly_rows(soup, section_id: str) -> dict[str, list[str]]:
+def _yearly_rows(soup, section_id: str, heads: list | None = None) -> dict[str, list[str]]:
     sec = soup.find(id=section_id)
     table = sec.find("table") if sec else None
     out = {}
+    if table and heads is not None:
+        heads.extend(_txt(th) for th in table.select("thead th")[1:])
     if table:
         for tr in table.select("tbody tr"):
             cells = [_txt(td) for td in tr.find_all("td")]
@@ -137,6 +140,30 @@ def parse(html: str, symbol: str, consolidated: bool, url: str) -> dict:
     d["sales_g3"] = growth.get("sales", {}).get("3 Years")
     d["profit_g3"] = growth.get("profit", {}).get("3 Years")
 
+    # profit & loss: EPS (TTM when Screener has a TTM column) and the latest year's profit growth
+    pl_heads: list = []
+    pl = _yearly_rows(soup, "profit-loss", pl_heads)
+    ttm = bool(pl_heads) and pl_heads[-1].upper() == "TTM"
+    eps = [_num(v) for v in pl.get("eps in rs", [])]
+    d["eps"] = eps[-1] if eps else None
+    d["eps_ttm"] = ttm
+    profit = [_num(v) for v in pl.get("net profit", [])]
+    annual = profit[:-1] if ttm else profit
+    d["profit_year"] = (pl_heads[-2] if ttm else pl_heads[-1]) if len(pl_heads) >= 2 else None
+    d["profit_yoy"] = (round((annual[-1] / annual[-2] - 1) * 100, 1)
+                       if len(annual) >= 2 and annual[-1] is not None and annual[-2] and annual[-2] > 0 else None)
+    d["profit_g_ttm"] = growth.get("profit", {}).get("TTM")
+
+    # ratios: ROCE of the previous financial year (the top ratio is the latest year)
+    r_heads: list = []
+    rt = _yearly_rows(soup, "ratios", r_heads)
+    roce = [_num(v) for v in rt.get("roce %", [])]
+    d["roce_prev"] = roce[-2] if len(roce) >= 2 else None
+    d["roce_prev_year"] = r_heads[-2] if len(roce) >= 2 and len(r_heads) >= 2 else None
+
+    # PEG = P/E ÷ 3-year compounded profit growth (only meaningful when growth is positive)
+    d["peg"] = round(d["pe"] / d["profit_g3"], 2) if d["pe"] and d["profit_g3"] and d["profit_g3"] > 0 else None
+
     # shareholding (quarterly): latest %, and change over the last 4 quarters
     sec = soup.find(id="quarterly-shp") or soup.find(id="shareholding")
     table = sec.find("table") if sec else None
@@ -165,6 +192,7 @@ def parse(html: str, symbol: str, consolidated: bool, url: str) -> dict:
     d["pros"], d["cons"] = bullets("pros"), bullets("cons")
     m = re.search(r"promoters? ha(?:ve|s) pledged ([\d.]+)\s*% of their holding", " ".join(d["cons"]), re.I)
     d["pledged"] = float(m.group(1)) if m else None
+    d["v"] = PARSE_VERSION
     return d
 
 
@@ -234,7 +262,7 @@ class Fundamentals:
             return None
         age = time.time() - e["t"]
         if "data" in e:
-            return e if age < self.ttl() else None
+            return e if age < self.ttl() and e["data"].get("v", 1) >= PARSE_VERSION else None
         return e if age < (NOT_FOUND_TTL if e.get("error") == "not_found" else ERROR_TTL) else None
 
     def stale(self, sym: str) -> dict | None:

@@ -55,6 +55,14 @@ const COLS = [
   { id: "pe", name: "P/E", w: 40, fund: true, head: () => "P/E", cell: fundCell("pe", (v) => fmtNum(v, 1)), sort: fundSort("pe") },
   { id: "roce", name: "ROCE %", w: 44, fund: true, head: () => "ROCE", cell: fundCell("roce", (v) => fmtNum(v, 1)), sort: fundSort("roce") },
   { id: "de", name: "Debt / equity", w: 40, fund: true, head: () => "D/E", cell: fundCell("de", (v) => fmtNum(v, 2)), sort: fundSort("de") },
+  { id: "roce_prev", name: "ROCE prev yr %", w: 50, fund: true, head: () => "ROCE PY", tip: () => "ROCE of the previous financial year (Screener.in)",
+    cell: fundCell("roce_prev", (v) => fmtNum(v, 1)), sort: fundSort("roce_prev") },
+  { id: "eps", name: "EPS", w: 50, fund: true, head: () => "EPS", tip: () => "Earnings per share, trailing 12 months (₹)", cell: fundCell("eps", (v) => fmtNum(v, 2)), sort: fundSort("eps") },
+  { id: "peg", name: "PEG ratio", w: 40, fund: true, head: () => "PEG", tip: () => "P/E ÷ 3-year compounded profit growth", cell: fundCell("peg", (v) => fmtNum(v, 2)), sort: fundSort("peg") },
+  { id: "profit_yoy", name: "Profit growth %", w: 50, fund: true, head: () => "Profit g", tip: () => "Net profit growth, latest financial year vs the year before",
+    cell: fundCell("profit_yoy", (v) => `<span class="${pctClass(v)}">${fmtNum(v, 1)}</span>`), sort: fundSort("profit_yoy") },
+  { id: "pledged", name: "Pledged %", w: 46, fund: true, head: () => "Pledge", tip: () => "Share of promoter holding pledged (only when Screener.in reports a pledge)",
+    cell: fundCell("pledged", (v) => `<span class="down-t">${fmtNum(v, 1)}</span>`), sort: fundSort("pledged") },
 ];
 const DEFAULT_COLS = ["ltp", "chg", "calmar", "sig"];
 const chgAbs = (r) => (r.ltp != null && r.prev_close ? Math.round((r.ltp - r.prev_close) * 100) / 100 : null);
