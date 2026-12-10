@@ -38,12 +38,13 @@ class Alerts:
 
     async def fire(self, alert: dict, force: bool = False):
         """alert: {key, symbol, tf, type, price, t, trend, ...}"""
-        sig = (alert.get("key"), alert.get("tf"), alert.get("t"), alert.get("type"))
+        sig = (alert.get("key"), alert.get("tf"), alert.get("t"), alert.get("type"), alert.get("id"))
         if sig in self.seen and not force:
             return
         self.seen.add(sig)
         cfg = settings.get("alerts") or {}
-        if not force and alert.get("type") not in (cfg.get("types") or []):
+        # price alerts are set one by one, so they ignore the signal-type filter
+        if not force and alert.get("kind") != "price" and alert.get("type") not in (cfg.get("types") or []):
             return
         alert = {**alert, "at": time.time(), "bar_time": fmt_ts(alert["t"]) if alert.get("t") else ""}
         self.log.appendleft(alert)
@@ -59,6 +60,10 @@ class Alerts:
 
     @staticmethod
     def text(a: dict) -> str:
+        if a.get("kind") == "price":
+            note = f"\n{a['note']}" if a.get("note") else ""
+            return (f"🔔 PRICE ALERT • {a['symbol']}\n{a.get('desc', '')}\n"
+                    f"Price {a.get('price')} • {a.get('bar_time', '')} IST{note}")
         trend = {1: "Up", -1: "Down", 0: "Range"}.get(a.get("trend"), "-")
         test = " (TEST)" if a.get("test") else ""
         return (f"{EMOJI.get(a['type'], '•')} {a['type'].upper()}{test} • {a['symbol']} • {a['tf']}\n"

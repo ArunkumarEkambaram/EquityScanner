@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import strategy as S
 from . import timeframes as T
 from .alerts import Alerts
+from .price_alerts import CONDS as PRICE_CONDS, PriceAlerts
 from .config import DATA_DIR, STATIC_DIR, settings
 from .demo import DemoProvider, demo_clock_offset
 from .fundamentals import fundamentals
@@ -33,6 +34,7 @@ class State:
     scans: ScanManager
     hub: Hub
     alerts: Alerts
+    price_alerts: PriceAlerts
     live: LiveManager
     provider = None
     mode = "demo"
@@ -88,6 +90,8 @@ async def lifespan(app: FastAPI):
     st.hub = Hub()
     st.alerts = Alerts(st.hub)
     st.live = LiveManager(st.md, st.hub, st.scans, st.alerts)
+    st.price_alerts = PriceAlerts(st.alerts, st.hub)
+    st.live.price_alerts = st.price_alerts
     asyncio.get_running_loop().run_in_executor(None, instruments.load)
     await apply_mode()
     st.alerts.start()
@@ -667,6 +671,48 @@ async def alerts_test():
          "t": int(clock.now()), "trend": 1, "test": True}
     await st.alerts.fire(a, force=True)
     return {"ok": True}
+
+
+def _ltp(key: str):
+    q = st.md.quote_info(key) or {}
+    return q.get("ltp")
+
+
+@app.get("/api/price-alerts")
+async def price_alerts_list(symbol: str = ""):
+    return {"alerts": st.price_alerts.list(symbol), "conds": PRICE_CONDS,
+            "live": bool(st.live.feed and st.live.feed.connected)}
+
+
+@app.post("/api/price-alerts")
+async def price_alerts_add(body: dict):
+    it = _inst(str(body.get("symbol") or ""))
+    try:
+        await st.md.bulk_quotes([it["key"]], max_age=15)
+    except Exception:
+        pass
+    try:
+        return {"alert": await st.price_alerts.add(it, body, _ltp(it["key"]))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/price-alerts/{aid}")
+async def price_alerts_update(aid: str, body: dict):
+    a = st.price_alerts.get(aid)
+    if not a:
+        raise HTTPException(404, "No such alert")
+    try:
+        return {"alert": await st.price_alerts.update(aid, body, _ltp(a["key"]))}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/price-alerts/{aid}")
+async def price_alerts_delete(aid: str):
+    if aid == "triggered":
+        return {"deleted": await st.price_alerts.delete(triggered=True)}
+    return {"deleted": await st.price_alerts.delete(aid)}
 
 
 @app.post("/api/telegram/test")

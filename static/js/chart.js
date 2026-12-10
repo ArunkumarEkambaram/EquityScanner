@@ -5,6 +5,7 @@ import { bus, go, wsSend, state } from "./app.js";
 import { mountFundCard, fundEnabled } from "./fundamentals.js";
 import { BandSeries } from "./bands.js";
 import { openAddToList } from "./addtolist.js";
+import { openPriceAlert, closePriceAlert, condText } from "./pricealert.js";
 import { createDrawings } from "./drawings.js";
 import { mountPanel, unmountPanel, stopPanelStream, panelPrefs } from "./watchpanel.js";
 
@@ -98,6 +99,7 @@ function leavePanel() {
 
 export function unmount() {
   leavePanel();
+  closePriceAlert();
   if (!ctx) return;
   ctx.alive = false;
   ctx.cleanup.forEach((f) => f());
@@ -132,6 +134,7 @@ export async function render(view, symbol, params) {
           .map(([k, l]) => `<span class="chip ${o[k] ? "on" : ""}" data-k="${k}"${k === "sma2" ? ' id="c-sma2-chip"' : ""}>${l}</span>`).join("")}
       </div>
       <button class="btn sm" id="c-add" title="Add ${esc(symbol.toUpperCase())} to a watchlist">＋ Watchlist</button>
+      <button class="btn sm" id="c-alert" title="Create a price alert (Alt+A: at the crosshair price)">🔔 Alert</button>
       <button class="btn sm" id="c-params-btn" title="Strategy inputs">⚙ Inputs</button>
       <div class="popover hidden" id="c-params" style="right:0;top:34px"></div>
     </div>
@@ -181,6 +184,19 @@ export async function render(view, symbol, params) {
     draw(false);
   };
   setupParams();
+  // price alerts: button (last price) or Alt+A (price under the crosshair)
+  const newAlert = (anchor, price) => openPriceAlert(anchor, { symbol: symbol.toUpperCase(), price });
+  $("#c-alert").onclick = (e) => newAlert(e.currentTarget, lastPrice());
+  const onAltA = (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.code !== "KeyA") return;
+    if (e.target.closest && e.target.closest("input, textarea, select")) return;
+    e.preventDefault();
+    newAlert(ctx.hoverPrice ? $("#chart") : $("#c-alert"), ctx.hoverPrice || lastPrice());
+  };
+  document.addEventListener("keydown", onAltA);
+  const onPa = () => loadPriceAlerts();
+  bus.addEventListener("price_alerts", onPa);
+  ctx.cleanup.push(() => document.removeEventListener("keydown", onAltA), () => bus.removeEventListener("price_alerts", onPa));
   $("#c-add").onclick = (e) => {
     if (!ctx.data || !ctx.data.key) return;
     openAddToList(e.currentTarget, [{ key: ctx.data.key, symbol: ctx.symbol.toUpperCase() }]);
@@ -206,6 +222,7 @@ export async function render(view, symbol, params) {
   ctx.cleanup.push(() => clearInterval(timer));
 
   await load(false);
+  loadPriceAlerts();
   loadMtf();
   loadBacktest();
   if (fundEnabled(state.status)) { const c = ctx; mountFundCard($("#fund-card"), symbol.toUpperCase(), () => c.alive && ctx === c); }
@@ -310,10 +327,33 @@ function createChart() {
   ctx.s.f2 = line(2);
   ctx.s.sma = line(3);
   ctx.s.sma2 = line(2);
-  chart.subscribeCrosshairMove((p) => legend(p && p.time !== undefined ? ctx.idx.get(p.time) : null));
+  chart.subscribeCrosshairMove((p) => {
+    legend(p && p.time !== undefined ? ctx.idx.get(p.time) : null);
+    const y = p && p.point ? ctx.s.candle.coordinateToPrice(p.point.y) : null;
+    ctx.hoverPrice = y !== null && y > 0 ? Math.round(y * 20) / 20 : null;   // NSE tick 0.05
+  });
   const c = ctx;
   ctx.draw = createDrawings({ chart, series: ctx.s.candle, box: $(".chart-box"), el, bar: $("#draw-bar"), selBar: $("#draw-sel"),
     symbol: ctx.symbol, getData: () => c.data });
+}
+
+function lastPrice() {
+  const d = ctx && ctx.data;
+  if (!d || d.empty) return null;
+  return (d.quote && d.quote.ltp) || d.c[d.c.length - 1];
+}
+
+// Active price alerts of this stock drawn as dashed lines, like TradingView.
+async function loadPriceAlerts() {
+  const c = ctx;
+  if (!c || !c.s) return;
+  const r = await api(`/api/price-alerts?symbol=${encodeURIComponent(c.symbol)}`).catch(() => null);
+  if (!r || !c.alive) return;
+  (c.alertLines || []).forEach((l) => c.s.candle.removePriceLine(l));
+  c.alertLines = r.alerts.filter((a) => a.status === "active").map((a) => c.s.candle.createPriceLine({
+    price: a.price, color: "#00acc1", lineWidth: 1, lineStyle: LW.LineStyle.Dashed, axisLabelVisible: true,
+    title: `🔔 ${condText(a).replace(/ [\d,.]+$/, "")}`,
+  }));
 }
 
 async function load(keepRange) {

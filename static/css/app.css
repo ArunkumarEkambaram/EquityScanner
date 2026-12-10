@@ -345,3 +345,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .wl-colmenu .check { display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 13px; }
 .wl-mh { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-2); margin: 6px 0 4px; }
 .wl-cols [data-s="sig"], .wl-row .g { padding-left: 6px; }
+
+/* ---------- price alerts */
+.popover.pa-pop { position: fixed; z-index: 200; width: 290px; }
+.pa-pop .pa-hd { font-size: 13px; margin-bottom: 4px; }
+.pa-pop input, .pa-pop select { width: 100%; }
+.pa-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.pa-st { font-size: 12px; font-weight: 600; }
+.pa-st.active { color: var(--up); } .pa-st.triggered { color: var(--range); } .pa-st.paused { color: var(--text-3); }
+.pa-acts { white-space: nowrap; text-align: right; }
+.pa-acts button { padding: 2px 7px; }

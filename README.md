@@ -14,7 +14,7 @@ signals fire.
 | **Scanner** | Scan *All NSE equities*, an uploaded watchlist, or typed symbols on one or more timeframes (1m, 3m, 5m, 10m, 15m, 30m, 1h, 2h, 4h, 1D, 1W, 1M). Filter by trend (Up / Down / Range), position state (In Entry / In Exit / Flat), EMA 10 vs 20, distance from the SMA, **fresh signals** (Entry / Exit / Close / LB / LS within N bars), **multi-timeframe alignment**, price, day change % and volume. A **Calmar** column backtests the strategy (Long only or Long + Short) on the primary timeframe over its full history, exactly like the chart's backtest. It's sortable, can be filtered with *Min Calmar*, and is shown for 1D, 1W and 1M (intraday history is too short to annualise). Press **Fundamentals** to add market cap, P/E, ROCE, debt/equity and promoter holding from Screener.in (see below). Results are shown as a table or an **MTF matrix**, can be exported to CSV or saved as a watchlist, and matches **update live**. Auto-rescan every N minutes. **Pick stocks into your own watchlists** like songs into a playlist: tick rows (Shift-click for a range, or the header box for all), press **＋ Add to watchlist**, and tick one or more lists or create a new one. Each row also has its own **＋** button, and so does the chart page. |
 | **Chart** | Search any stock and get candles coloured exactly like `barcolor()`, EMA 10/20 with the fill, the trend SMA, an extra **SMA 400** overlay (violet, 2 px, a colour the strategy never uses; turn it on/off and set its length in **Settings → Display & cache → Extra SMA on the chart**, or from the chart's *SMA 400* chip and **⚙ Inputs → Extra SMA**, which save to the same setting; it is drawn only and doesn't affect signals), the optional ATR channel, Entry/Exit/Close/LB/LS markers and a crosshair legend. Under the chart: a **multi-timeframe summary** (all 12 TFs), a **signal history** table with the % move to the next signal, and a **backtest** (Long only or Long + Short, fill at signal close or next open, fees) with an equity curve, trade list, CAGR and Calmar ratio (CAGR ÷ max drawdown, shown when the backtest covers at least 3 months). Prices tick live. A **watchlist panel** beside the chart (right or left, or hidden) lists any imported watchlist or the last scan's matches with live LTP, change %, the **Calmar ratio** (the chart's backtest on 1D, or 1W/1M when the chart is on those, following its Long only / Long + Short toggle) and the strategy's trend and last signal on the chart's timeframe. Click a stock or press ↑ / ↓ to flip through the list; hover a stock and press **×** to remove it from the watchlist (the message that appears undoes it). **⚙ Customize columns** (like TradingView) picks the columns: Last, Change, Change %, Volume, Calmar, trend & last signal, distance from SMA, and Screener.in's market cap, P/E, ROCE and debt/equity. The panel widens to fit, and every column sorts. **Drawing tools** on the left of the chart (see below). A **Fundamentals** card shows the company's figures from Screener.in. |
 | **Watchlists** | Upload a CSV/TXT, paste symbols, or import NIFTY 50/100/200/500 and other indices. Your **TradingView watchlist export** (`NSE:RELIANCE,NSE:TCS,…`) works as-is. Switch any list to **Live** to stream it. **Chart** opens the list in the chart's side panel; a newly imported list is selected there automatically. |
-| **Alerts** | Alerts for **confirmed** signals, sent the moment a candle of an alert timeframe closes: an in-app toast, an optional **browser notification + sound**, and optional **Telegram**. All are off by default except the in-app toast and sound. |
+| **Alerts** | Alerts for **confirmed** signals, sent the moment a candle of an alert timeframe closes: an in-app toast, an optional **browser notification + sound**, and optional **Telegram**. All are off by default except the in-app toast and sound. **Price alerts** (like TradingView): pick a stock, a condition (*Crossing*, *Crossing up*, *Crossing down*, *Greater than*, *Less than*) and a price, trigger *Only once* or *Every time*, and add an optional message. Create them with **🔔 Alert** on the chart (pre-filled with the last price), **Alt+A** on the chart (the price under the crosshair) or **＋ New price alert** on the Alerts page. Active alerts are drawn on the chart as dashed cyan lines. They're checked on every live tick and use the same toast / sound / browser / Telegram channels. On the Alerts page you can edit, pause, resume, re-arm or delete them. |
 | **Settings** | Upstox token, strategy inputs, live feed, alerts, rate limits, colour-blind-safe chart palette, cache. |
 
 ## Setup (Windows / macOS / Linux)
@@ -148,6 +148,13 @@ non-commercial use only, so the app deliberately never crawls the whole market. 
 
 Alerts cover every stock being streamed: Live watchlists, the current scan's matches and the open chart.
 
+**Price alerts** are separate: each one streams its own stock automatically, and is checked against the
+live price about once a second. *Crossing* needs the price to move through the level; *Greater / Less than*
+fire whenever the price is beyond it. *Only once* alerts become *Triggered* after firing (▶ re-arms them);
+*Every time* alerts fire on each crossing, and *Greater / Less than* ones at most once a minute. They need
+the live feed (Settings → Live feed) and only fire during market hours, when there are ticks. They're
+saved in `data/price_alerts.json`.
+
 ## Folder layout
 
 ```
@@ -157,14 +164,16 @@ backend/
   timeframes.py        NSE session, resampling, bar-close logic
   upstox_client.py     Upstox REST V3 + rate limiter
   live.py              Market Data Feed V3 (protobuf WebSocket), tick → candle builder, alert checks
+  alerts.py            alert dispatcher: toast / browser / sound / Telegram
+  price_alerts.py      price alerts (crossing / greater / less than a price), checked on live ticks
   market_data.py       cache + incremental history + today's candles
   scanner.py           scan jobs and filters
   fundamentals.py      Screener.in company pages → fundamentals (on demand, cached)
   demo.py              synthetic demo data / simulated market clock
   proto/               Upstox MarketDataFeedV3 protobuf definitions (from the official SDK)
 static/                browser UI (vanilla JS + TradingView Lightweight Charts)
-data/                  created at runtime: settings, cache, watchlists, chart drawings, fundamentals, alert log
-tests/                 strategy tests
+data/                  created at runtime: settings, cache, watchlists, chart drawings, fundamentals, alert log, price alerts
+tests/                 strategy and price-alert tests
 ```
 
 ## Notes and limitations

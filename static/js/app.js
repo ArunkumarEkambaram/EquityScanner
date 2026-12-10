@@ -85,14 +85,16 @@ function beep(up) {
 }
 function onAlert(m) {
   const a = m.alert;
-  const up = a.type === "Entry" || a.type === "LB";
-  const title = `${a.type.toUpperCase()}${a.test ? " (test)" : ""} · ${a.symbol} · ${a.tf}`;
-  const body = `Price ${a.price} · bar ${a.bar_time} IST`;
-  toast(`<b>${esc(title)}</b>${esc(body)}`, "alert", 12000, () => a.symbol !== "TEST" && go(`#/chart/${encodeURIComponent(a.symbol)}?tf=${a.tf}`));
+  const price = a.kind === "price";
+  const up = price ? a.up : a.type === "Entry" || a.type === "LB";
+  const title = price ? `🔔 ${a.symbol} · ${a.desc}` : `${a.type.toUpperCase()}${a.test ? " (test)" : ""} · ${a.symbol} · ${a.tf}`;
+  const body = price ? `Price ${a.price} · ${a.bar_time} IST${a.note ? " · " + a.note : ""}` : `Price ${a.price} · bar ${a.bar_time} IST`;
+  const href = `#/chart/${encodeURIComponent(a.symbol)}${a.tf ? "?tf=" + a.tf : ""}`;
+  toast(`<b>${esc(title)}</b>${esc(body)}`, "alert", price ? 30000 : 12000, () => a.symbol !== "TEST" && go(href));
   if (m.sound) beep(up);
   if (m.browser && "Notification" in window && Notification.permission === "granted") {
-    const n = new Notification(title, { body, tag: `${a.symbol}-${a.tf}-${a.type}-${a.t}` });
-    n.onclick = () => { window.focus(); if (a.symbol !== "TEST") go(`#/chart/${encodeURIComponent(a.symbol)}?tf=${a.tf}`); };
+    const n = new Notification(title, { body, tag: `${a.symbol}-${a.tf}-${a.type}-${a.t}-${a.id || ""}` });
+    n.onclick = () => { window.focus(); if (a.symbol !== "TEST") go(href); };
   }
 }
 

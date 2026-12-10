@@ -50,7 +50,9 @@ backend/
   live.py                   Market Data Feed V3 WebSocket, tick → candles, Hub (browser clients), live row pushes, alerts
   scanner.py                ScanJob / ScanManager, filters, build_row (per-stock row incl. Calmar)
   fundamentals.py           Screener.in company pages → fundamentals (on demand, cached)
-  alerts.py, instruments.py, demo.py, proto/ (Upstox protobuf)
+  alerts.py                 alert dispatcher (toast/browser/sound/Telegram); Alerts.fire() for signals and price alerts
+  price_alerts.py           TradingView-style price alerts (data/price_alerts.json), checked on live ticks
+  instruments.py, demo.py, proto/ (Upstox protobuf)
 static/
   index.html, css/app.css, vendor/lightweight-charts (v4.2.3, vendored)
   js/app.js                 router, status pills/banners, WebSocket, `bus` (EventTarget) for app-wide events
@@ -58,7 +60,8 @@ static/
   js/watchpanel.js          chart's watchlist side panel (board job, Customize columns, remove ×)
   js/drawings.js            TradingView-style drawing tools (series primitives)
   js/addtolist.js           "add to watchlist" popover; js/fundamentals.js shared fundamentals UI
-tests/test_strategy.py
+  js/pricealert.js          create/edit price alert dialog (chart 🔔 button / Alt+A, Alerts page)
+tests/test_strategy.py, tests/test_price_alerts.py
 ```
 
 ## Architecture notes
@@ -90,7 +93,15 @@ tests/test_strategy.py
   (`DEFAULTS["chart"] = {"sma2", "sma2_len"}`, Settings → Display & cache), not `localStorage`. The chart's
   *SMA N* chip and ⚙ Inputs → Extra SMA write to that same setting via `POST /api/settings`. Keep its colour
   out of the strategy palettes (`chartPalette()`).
-- **Persistence:** atomic JSON writes (`tmp` + `os.replace`) for settings, lists, drawings and fundamentals.
+- **Price alerts:** `PriceAlerts.check()` runs in `LiveManager._tick` on the per-second tick buffer, before it's
+  flushed to charts. Their keys go into `desired_keys()` right after open charts, so they're always streamed.
+  Crossings compare the previous and current sampled price (in-memory `last`, reset on edit/re-arm).
+  `trigger="once"` → status `triggered`; `"every"` → re-fires on each crossing, `above`/`below` at most every 60 s.
+  Fired alerts go through `Alerts.fire()` with `kind="price"` (skips the signal-type filter); the UI renders
+  them differently (app.js `onAlert`, Alerts log). Any change broadcasts `{"type": "price_alerts"}` so the Alerts
+  page and the chart's dashed cyan alert lines refresh. API: `GET/POST /api/price-alerts`, `PUT/DELETE
+  /api/price-alerts/{id}` (`DELETE …/triggered` clears triggered ones).
+- **Persistence:** atomic JSON writes (`tmp` + `os.replace`) for settings, lists, drawings, fundamentals and price alerts.
 
 ## Frontend gotchas
 

@@ -280,6 +280,7 @@ class LiveManager:
         self.last_status = 0.0
         self.last_persist_day = None
         self.alert_running = False
+        self.price_alerts = None   # PriceAlerts, set by main
 
     # ------------------------------------------------------------------ control
     async def configure(self, provider, mode: str):
@@ -318,6 +319,8 @@ class LiveManager:
         else:
             cap = min(cap, 5000)
         out = list(self.hub.watched())
+        if self.price_alerts:
+            out.extend(self.price_alerts.active_keys())
         for lid in cfg.get("stream_lists") or []:
             l = watchlists.get(lid)
             if l:
@@ -455,9 +458,15 @@ class LiveManager:
                         self.booting.add(k)
                         asyncio.create_task(self._boot(k))
 
-        # ticks to chart pages
+        # ticks to chart pages (and price alerts)
         if self.tick_buf:
             buf, self.tick_buf = self.tick_buf, {}
+            if self.price_alerts:
+                try:
+                    await self.price_alerts.check({k: v["ltp"] for k, v in buf.items()})
+                except Exception as e:
+                    if self.feed:
+                        self.feed.error = f"Price alerts: {e}"
             for ws, c in list(self.hub.clients.items()):
                 sub = {k: v for k, v in buf.items() if k in c["watch"] or k in c["panel"]}
                 if sub:
