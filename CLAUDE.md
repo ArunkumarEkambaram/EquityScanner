@@ -84,6 +84,12 @@ tests/test_strategy.py
   on those columns), at ≤ 1 page/second, cached 7 days in `data/fundamentals.json`. Never add
   whole-market crawling. Use consolidated figures, falling back to standalone. `bs4` is imported
   under a guard so the app still starts without it. Results are pushed as `{"type": "fund"}` WS messages.
+- **Extra SMA overlay (chart only):** a violet (`#7b1fa2` light / `#b388ff` dark), 2 px SMA of the close on
+  the chart TF, default length 400. It's computed client-side in `chart.js` (`smaOf`) and is **not** part of
+  the strategy: signals, scans, alerts and backtests ignore it. Its on/off and length live in Settings
+  (`DEFAULTS["chart"] = {"sma2", "sma2_len"}`, Settings → Display & cache), not `localStorage`. The chart's
+  *SMA N* chip and ⚙ Inputs → Extra SMA write to that same setting via `POST /api/settings`. Keep its colour
+  out of the strategy palettes (`chartPalette()`).
 - **Persistence:** atomic JSON writes (`tmp` + `os.replace`) for settings, lists, drawings and fundamentals.
 
 ## Frontend gotchas
